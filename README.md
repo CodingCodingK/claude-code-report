@@ -1,324 +1,325 @@
-This report analyzes the core source code of Claude Code's Agent section, aiming to quickly learn the structure and some technical details of industrial-grade MAS (Multi-Agent System).
+This report analyzes the core source code of Claude Code's Agent section, aiming to quickly learn the structure and some technical details of industrial-grade MAS (Multi-Agent System). Notice: Please credit the source when reposting. Thank you!
 
-[中文](./README.md) | [English](./README.en.md)
-
----
-
-# Claude Code 源码分析
-
-对照 nanobot 逆向理解 Claude Code Agent 架构。
-
-## 目录
-
-- [Ch 00 — 全局流程图](#ch-00--全局流程图)
-- [Ch 01 — 项目概览](#ch-01--项目概览)
-- [Ch 02 — 技术栈](#ch-02--技术栈)
-- [Ch 03 — 目录结构](#ch-03--目录结构)
-- [Ch 04 — 启动流程](#ch-04--启动流程)
-- [Ch 05 — LLM 流式调用细节](#ch-05--llm-流式调用细节)
-- [Ch 06 — 工具调用系统](#ch-06--工具调用系统)
-- [Ch 07 — 流式执行引擎（默认关闭）](#ch-07--流式执行引擎默认关闭)
-- [Ch 08 — Thinking 推理模式](#ch-08--thinking-推理模式)
-- [Ch 09 — Task 系统](#ch-09--task-系统)
-- [Ch 10 — Skill 系统](#ch-10--skill-系统)
-- [Ch 11 — Compact：对话压缩](#ch-11--compact对话压缩)
-- [Ch 12 — 记忆系统](#ch-12--记忆系统)
-- [Ch 13 — 上下文管理](#ch-13--上下文管理)
-- [Ch 14 — Hooks 扩展](#ch-14--hooks-扩展)
-- [Ch 15 — 沙盒与权限系统](#ch-15--沙盒与权限系统)
-- [Ch 16 — MAS 转向 Harness Engineering](#ch-16--mas-转向-harness-engineering)
-- [Ch 17 — MCP 集成](#ch-17--mcp-集成)
-- [Ch 18 — 总结：Claude Code 架构全景](#ch-18--总结claude-code-架构全景)
+[中文](./README.zh.md) | [English](./README.md)
 
 ---
 
-## Ch 00 — 全局流程图
+# Claude Code Source Analysis
 
-> 方括号为章节引用：[Ch04](#ch-04--启动流程) · [Ch05](#ch-05--llm-流式调用细节) · [Ch06](#ch-06--工具调用系统) · [Ch07](#ch-07--流式执行引擎默认关闭) · [Ch08](#ch-08--thinking-推理模式) · [Ch09](#ch-09--task-系统) · [Ch10](#ch-10--skill-系统) · [Ch11](#ch-11--compact对话压缩) · [Ch14](#ch-14--hooks-扩展)
+Reverse-engineering the Claude Code Agent architecture using nanobot as a reference.
+
+## Table of Contents
+
+- [Ch 00 — Global Flow Diagram](#ch-00--global-flow-diagram)
+- [Ch 01 — Project Overview](#ch-01--project-overview)
+- [Ch 02 — Tech Stack](#ch-02--tech-stack)
+- [Ch 03 — Directory Structure](#ch-03--directory-structure)
+- [Ch 04 — Startup Flow](#ch-04--startup-flow)
+- [Ch 05 — LLM Streaming Call Details](#ch-05--llm-streaming-call-details)
+- [Ch 06 — Tool Invocation System](#ch-06--tool-invocation-system)
+- [Ch 07 — Streaming Execution Engine (disabled by default)](#ch-07--streaming-execution-engine-disabled-by-default)
+- [Ch 08 — Thinking / Reasoning Mode](#ch-08--thinking--reasoning-mode)
+- [Ch 09 — Task System](#ch-09--task-system)
+- [Ch 10 — Skill System](#ch-10--skill-system)
+- [Ch 11 — Compact: Conversation Compression](#ch-11--compact-conversation-compression)
+- [Ch 12 — Memory System](#ch-12--memory-system)
+- [Ch 13 — Context Management](#ch-13--context-management)
+- [Ch 14 — Hooks Extension](#ch-14--hooks-extension)
+- [Ch 15 — Sandbox & Permission System](#ch-15--sandbox--permission-system)
+- [Ch 16 — MAS toward Harness Engineering](#ch-16--mas-toward-harness-engineering)
+- [Ch 17 — MCP Integration](#ch-17--mcp-integration)
+- [Ch 18 — Summary: Claude Code Architecture Overview](#ch-18--summary-claude-code-architecture-overview)
+
+---
+
+## Ch 00 — Global Flow Diagram
+
+> Chapter references: [Ch04](#ch-04--startup-flow) · [Ch05](#ch-05--llm-streaming-call-details) · [Ch06](#ch-06--tool-invocation-system) · [Ch07](#ch-07--streaming-execution-engine-disabled-by-default) · [Ch08](#ch-08--thinking--reasoning-mode) · [Ch09](#ch-09--task-system) · [Ch10](#ch-10--skill-system) · [Ch11](#ch-11--compact-conversation-compression) · [Ch14](#ch-14--hooks-extension)
 
 ```text
-① [Ch04] main.tsx 启动
-   ├─ 并行预取：MDM 企业策略 / API Key / Feature Flags（~40ms，串行需 135ms+）
-   └─ Commander.js 解析参数，按子命令分发 → launchRepl() 进入主 REPL
+① [Ch04] main.tsx starts
+   ├─ Parallel prefetch: MDM enterprise policy / API Key / Feature Flags (~40ms, serial would take 135ms+)
+   └─ Commander.js parses args, routes by subcommand → launchRepl() enters main REPL
 
-② [Ch10] 用户输入
-   ├─ 斜杠命令（/commit、/review 等）→ Skill 执行
-   └─ 普通输入 → 进入 ③
+② [Ch10] User input
+   ├─ Slash commands (/commit, /review, etc.) → Skill execution
+   └─ Regular input → proceeds to ③
 
 ③ [Ch05] QueryEngine.submitMessage()
-   初始化会话状态、封装 canUseTool 记录拒绝情况 → 进入 queryLoop()
+   Initializes session state, wraps canUseTool to record denials → enters queryLoop()
 
-↻ [Ch05] Agent Loop：queryLoop() 主循环 while(true)，每轮调一次 LLM，有工具就执行再循环
+↻ [Ch05] Agent Loop: queryLoop() main while(true) loop — calls LLM once per turn, executes tools and loops back
 
-④ [Ch11] Compact 预处理（每轮必跑）
-   ├─ Microcompaction → 每轮必跑；移除旧轮次图片，缩小 tool_result 体积
-   ├─ Autocompact → context 接近上限时触发
-   │      ├─ 先试 Session Memory Compaction → 直接存 Session Memory，最快，不调 LLM
-   │      └─ 失败则 Traditional Compaction → fork subAgent 做全量摘要
-   └─ blockingLimit 超限（Autocompact 之后判断）→ 退出 loop
+④ [Ch11] Compact pre-processing (runs every turn)
+   ├─ Microcompaction → runs every turn; removes old-turn images, shrinks tool_result size
+   ├─ Autocompact → triggered when context approaches limit
+   │      ├─ First tries Session Memory Compaction → stores directly to Session Memory, fastest, no LLM call
+   │      └─ Falls back to Traditional Compaction → forks subAgent for full summarization
+   └─ blockingLimit exceeded (checked after Autocompact) → exit loop
 
-⑤ [Ch05] 调 LLM API，SSE 流式接收响应
-   ├─ text block → 逐 token yield 给 UI 实时显示
-   ├─ [Ch08] thinking block → ThinkingConfig 控制 budget，ultrathink 触发最大 budget
-   └─ tool_use block → input_json_delta 边收边拼，content_block_stop 后 block 完整
-          ├─ 默认路径 → 推入 toolUseBlocks[]，等流结束后统一进入 ⑦
-          └─ [Ch07] StreamingToolExecutor 开启 → 立即 addTool()，不等流结束直接执行（见 ⑨）
+⑤ [Ch05] Call LLM API, receive SSE streaming response
+   ├─ text block → yield token-by-token to UI in real time
+   ├─ [Ch08] thinking block → ThinkingConfig controls budget, ultrathink triggers max budget
+   └─ tool_use block → input_json_delta assembled incrementally, block complete after content_block_stop
+          ├─ Default path → push to toolUseBlocks[], batch-process after stream ends (step ⑦)
+          └─ [Ch07] StreamingToolExecutor enabled → addTool() immediately, executes before stream ends (see ⑨)
 
-⑥ LLM 流接收结束判断（依据 toolUseBlocks.length，不依赖 stop_reason）
-   ├─ toolUseBlocks 为空 → executePostSamplingHooks（fire-and-forget）
-   │                      → [Ch14] Stop / SubagentStop Hooks → return 'completed' ✓ 结束
-   ├─ 回复被截断（走同一恢复路径）
-   │      ├─ max_tokens：本条回复超出单次输出上限（默认 32k）
-   │      └─ model_context_window_exceeded：④ blockingLimit / Reactive Compaction 未拦住，输出中途撞上下文总限
-   │      恢复：[默认关] 同轮升至 64k 重试 → 仍超或 flag 关 → 追加隐藏提示让 LLM 续写（最多 3 次）
-   │      prompt_too_long：先试 context_collapse drain → 再试 reactive compact → 均失败则 return 'prompt_too_long'
-   └─ toolUseBlocks 非空 → executePostSamplingHooks（fire-and-forget）→ 进入 ⑦
+⑥ Stream-end decision (based on toolUseBlocks.length, NOT stop_reason)
+   ├─ toolUseBlocks empty → executePostSamplingHooks (fire-and-forget)
+   │                       → [Ch14] Stop / SubagentStop Hooks → return 'completed' ✓ done
+   ├─ Response truncated (shared recovery path)
+   │      ├─ max_tokens: response exceeded single-turn output limit (default 32k)
+   │      └─ model_context_window_exceeded: ④ blockingLimit / Reactive Compaction missed it mid-output
+   │      Recovery: [disabled by default] retry with 64k limit → still over or flag off
+   │               → inject hidden "please continue" prompt (up to 3 times)
+   │      prompt_too_long: try context_collapse drain → try reactive compact → both fail → return 'prompt_too_long'
+   └─ toolUseBlocks non-empty → executePostSamplingHooks (fire-and-forget) → proceed to ⑦
 
-⑦ [Ch14] PreToolUse Hooks 触发，可修改参数或阻断本次执行
+⑦ [Ch14] PreToolUse Hooks fire — can modify input params or block execution
 
-⑧ [Ch06] 权限判断
-   ├─ deny 规则命中 → 直接拒绝 ✗
-   ├─ ask 规则命中 → 弹窗（沙箱自动允许例外）
-   ├─ tool.checkPermissions() → allow（只读工具在此返回）/ ask / deny
-   ├─ bypassPermissions 模式 → 直通
-   ├─ alwaysAllowed 规则命中 → 直通
-   └─ 其余 → 弹窗等用户确认；denied → 返回 error tool_result，跳过执行 ✗
+⑧ [Ch06] Permission check
+   ├─ deny rule matched → reject immediately ✗
+   ├─ ask rule matched → show dialog (sandbox auto-allows exceptions)
+   ├─ tool.checkPermissions() → allow (read-only tools return here) / ask / deny
+   ├─ bypassPermissions mode → pass through
+   ├─ alwaysAllowed rule matched → pass through
+   └─ otherwise → show confirmation dialog; denied → return error tool_result, skip execution ✗
 
-⑨ 工具调度 + 执行（feature flag 决定走哪条路）
-   ├─ 默认 [Ch06] toolOrchestration：连续 safe → 并发批（上限 10），unsafe → 串行
-   ├─ 实验性 [Ch07] StreamingToolExecutor（默认关闭）
-   │         LLM 流式中即启动，动态 safe/unsafe，无并发上限
-   │         出错 → 级联取消同批其他工具
-   └─ 每个工具经 runToolUse() → tool.call() 执行，返回 tool_result
+⑨ Tool scheduling + execution (feature flag selects path)
+   ├─ Default [Ch06] toolOrchestration: consecutive safe → concurrent batch (max 10), unsafe → serial
+   ├─ Experimental [Ch07] StreamingToolExecutor (disabled by default)
+   │         Starts during LLM stream, dynamic safe/unsafe, no concurrency limit
+   │         On error → cascading cancel of sibling tools in same batch
+   └─ Each tool goes through runToolUse() → tool.call(), returns tool_result
 
-⑩ AgentTool 特殊路径
-   ├─ tool.call() → runAgent() → query() → 子 queryLoop，独立 context 和工具池
-   └─ [Ch09] Task 系统：多 Agent 协调基础设施
-            JSON 文件 + 文件锁存储任务状态，父 Agent / subAgent 通过 TaskCreate/TaskUpdate 工具共享进度
+⑩ AgentTool special path
+   ├─ tool.call() → runAgent() → query() → child queryLoop with independent context and tool pool
+   └─ [Ch09] Task System: multi-Agent coordination infrastructure
+            JSON files + file locks store task state; parent Agent / subAgent share progress via TaskCreate/TaskUpdate
 
-⑪ [Ch14] PostToolUse / PostToolUseFailure Hooks 触发
-   ├─ PostToolUse（执行成功）→ 可替换 MCP 输出或追加额外消息
-   └─ PostToolUseFailure（执行失败）→ 可处理错误结果
+⑪ [Ch14] PostToolUse / PostToolUseFailure Hooks fire
+   ├─ PostToolUse (execution succeeded) → can replace MCP output or append extra messages
+   └─ PostToolUseFailure (execution failed) → can handle error result
 
-⑫ [Ch06] 结果大小检查
-   ├─ 单条 > 工具自设上限（最高 50k chars）→ 写磁盘，模型收到路径 + 2000 字节预览
-   │      └─ 例外：Read 工具不设上限，永不落盘
-   └─ 本轮总量 > 200k chars → 持久化最大几条，降至阈值以下
+⑫ [Ch06] Result size check
+   ├─ Single result > tool-defined limit (max 50k chars) → write to disk, model receives path + 2000-byte preview
+   │      └─ Exception: Read tool has no limit, never writes to disk
+   └─ Total results this turn > 200k chars → persist largest entries until below threshold
 
-⑬ toolResults[] 拼入 messages，作为下轮 LLM 的输入历史
-   ├─ maxTurns 超限 → 退出 loop
-   └─ continue ──→ 回到 ④
+⑬ toolResults[] appended to messages as input history for next LLM call
+   ├─ maxTurns exceeded → exit loop
+   └─ continue ──→ back to ④
 
-退出条件：
-   ├─ completed              正常结束（无 tool_use）
-   ├─ aborted_tools          工具执行中用户中断
-   ├─ aborted_streaming      流式响应中用户中断
-   ├─ max_turns              超过最大轮次
-   ├─ blockingLimit          token 超限（Autocompact 后仍超）
-   ├─ prompt_too_long        context 过长且压缩恢复失败
-   ├─ image_error            图片大小/resize 错误
-   ├─ hook_stopped           PostToolUse Hook 阻断（continuation 标志）
-   ├─ stop_hook_prevented    Stop Hook 阻断
-   └─ model_error            API 报错
+Exit conditions:
+   ├─ completed              Normal end (no tool_use)
+   ├─ aborted_tools          User interrupted during tool execution
+   ├─ aborted_streaming      User interrupted during streaming response
+   ├─ max_turns              Exceeded maximum turns
+   ├─ blockingLimit          Token limit exceeded (still over after Autocompact)
+   ├─ prompt_too_long        Context too long, compression recovery failed
+   ├─ image_error            Image size / resize error
+   ├─ hook_stopped           PostToolUse Hook blocked (continuation flag)
+   ├─ stop_hook_prevented    Stop Hook blocked
+   └─ model_error            API error
 
-Reactive Compaction（非预处理步骤）：
-   └─ LLM 返回 prompt_too_long → 拦截响应 → 触发压缩 → 重试本轮 API 调用
+Reactive Compaction (not a pre-processing step):
+   └─ LLM returns prompt_too_long → intercept response → trigger compression → retry current LLM call
 ```
 
 ---
 
-## Ch 01 — 项目概览
+## Ch 01 — Project Overview
 
 | | nanobot | Claude Code |
 |---|---|---|
-| 语言 | Python | TypeScript (Bun) |
-| 规模 | 小型 | ~50万行，生产级 |
-| 工具数 | ~10 | 40+ 内置 + 动态 MCP |
-| 入口 | `loop.py` | `src/query.ts`（1732行）|
-| UI | 无 | React+Ink 终端（前端，跳过）|
+| Language | Python | TypeScript (Bun) |
+| Scale | Small | ~500k lines, production-grade |
+| Tools | ~10 | 40+ built-in + dynamic MCP |
+| Entry point | `loop.py` | `src/query.ts` (1732 lines) |
+| UI | None | React+Ink terminal (frontend, skipped) |
 
-**定位**：terminal-native agentic system，核心是 Agent Loop 直接操作本地环境。
+**Role**: terminal-native agentic system; the core is an Agent Loop that directly manipulates the local environment.
 
-### Agent 核心文件
+### Core Agent Files
 
-| 文件 | 职责 |
-|------|------|
-| `src/query.ts` | Agent Loop 核心 |
-| `src/QueryEngine.ts` | 会话容器，包裹 query() |
-| `src/Tool.ts` | Tool 类型定义 |
-| `src/tools.ts` | 工具注册 & 池化 |
-| `src/services/tools/toolExecution.ts` | 权限检查 + hooks + 执行 |
-| `src/services/tools/toolOrchestration.ts` | 并发/串行调度 |
-| `src/utils/tasks.ts` | Task 系统 |
-| `src/services/compact/` | 对话压缩 |
-| `src/utils/hooks.ts` | Hooks 系统 |
-| `src/utils/thinking.ts` | Thinking 模式 |
+| File | Responsibility |
+|------|----------------|
+| `src/query.ts` | Agent Loop core |
+| `src/QueryEngine.ts` | Session container wrapping query() |
+| `src/Tool.ts` | Tool type definitions |
+| `src/tools.ts` | Tool registration & pooling |
+| `src/services/tools/toolExecution.ts` | Permission check + hooks + execution |
+| `src/services/tools/toolOrchestration.ts` | Concurrent/serial scheduling |
+| `src/utils/tasks.ts` | Task system |
+| `src/services/compact/` | Conversation compression |
+| `src/utils/hooks.ts` | Hooks system |
+| `src/utils/thinking.ts` | Thinking mode |
 
-UI 层只消费 query.ts 的流式事件，核心逻辑全在 query.ts。
+The UI layer only consumes streaming events from query.ts; all core logic lives in query.ts.
 
-### 关键文件速查
+### Key File Quick Reference
 
 ```
 Agent Loop       → src/query.ts + src/QueryEngine.ts
-工具系统         → src/Tool.ts + src/tools.ts + src/tools/
-权限系统         → src/utils/permissions/
-沙盒             → src/utils/sandbox/sandbox-adapter.ts
+Tool system      → src/Tool.ts + src/tools.ts + src/tools/
+Permission system → src/utils/permissions/
+Sandbox          → src/utils/sandbox/sandbox-adapter.ts
 Hooks            → src/utils/hooks/ + src/types/hooks.ts
 Compact          → src/services/compact/
-记忆系统         → src/memdir/ + src/services/extractMemories/
-上下文构建       → src/context.ts
-Skill 系统       → src/skills/
-Task 系统        → src/tools/AgentTool/ + src/utils/task/
-多 Agent 实验    → src/coordinator/ + src/utils/swarm/
+Memory system    → src/memdir/ + src/services/extractMemories/
+Context building → src/context.ts
+Skill system     → src/skills/
+Task system      → src/tools/AgentTool/ + src/utils/task/
+Multi-Agent (experimental) → src/coordinator/ + src/utils/swarm/
 ```
 
 ---
 
-## Ch 02 — 技术栈
+## Ch 02 — Tech Stack
 
-**Bun**：比 Node.js 启动快 ~3x，内置打包器，一套工具链搞定运行/打包/测试。代价是 Windows 支持弱、生态兼容性差一些。
+**Bun**: ~3x faster startup than Node.js, built-in bundler, single toolchain for run/bundle/test. Trade-offs: weak Windows support, some ecosystem compatibility issues.
 
-**Feature Flag（bun:bundle）**：打包时注入 flag 值，false 的分支物理删除。目的是同一份代码打出不同版本（内部/灰度/正式），不用维护多个分支。反编译版里 `feature()` 永远返回 false，实验功能全关。
+**Feature Flag (bun:bundle)**: Flag values are injected at bundle time; branches with `false` are physically removed. The goal is to build different versions (internal / canary / release) from the same codebase without maintaining multiple branches. In the decompiled binary, `feature()` always returns false — all experimental features are off.
 
-**前端**：React + Ink，终端里跑 React 组件。REPL.tsx 调用 QueryEngine，消费流式事件刷新界面。Agent 逻辑与 UI 完全解耦。
+**Frontend**: React + Ink, running React components in the terminal. REPL.tsx calls QueryEngine and consumes streaming events to refresh the UI. Agent logic is completely decoupled from the UI.
 
 ---
 
-## Ch 03 — 目录结构
+## Ch 03 — Directory Structure
 
 ```
 src/
-├── query.ts / QueryEngine.ts / Tool.ts / tools.ts  ← Agent 核心
-├── tools/        ← 40+ 工具，每个独立目录（定义+执行自包含）
-├── services/     ← 外部交互（API、MCP、Compact）
-├── utils/        ← hooks、tasks、thinking 等基础设施
-├── skills/       ← Skill 系统
-├── coordinator/  ← 多 Agent 协调（实验性）
-└── screens/ components/ hooks/  ← 前端，跳过
+├── query.ts / QueryEngine.ts / Tool.ts / tools.ts  ← Agent core
+├── tools/        ← 40+ tools, each in its own directory (definition + execution self-contained)
+├── services/     ← External interactions (API, MCP, Compact)
+├── utils/        ← hooks, tasks, thinking, and other infrastructure
+├── skills/       ← Skill system
+├── coordinator/  ← Multi-Agent coordination (experimental)
+└── screens/ components/ hooks/  ← Frontend, skipped
 ```
 
-**tools/ 结构**：每个工具一个独立目录，`tools.ts` 统一注册。工具列表排序固定，保证 prompt cache 命中率稳定。
+**tools/ structure**: Each tool has its own directory; `tools.ts` handles unified registration. Tool list order is fixed to ensure stable prompt cache hit rates.
 
-`src/tools.ts` 三个关键函数：
-- `getAllBaseTools()` — 返回所有内置工具
-- `getTools(context)` — 按权限/feature flag 过滤
-- `assembleToolPool(context, mcpTools)` — 内置 + MCP 合并，去重排序
+Three key functions in `src/tools.ts`:
+- `getAllBaseTools()` — returns all built-in tools
+- `getTools(context)` — filters by permission / feature flag
+- `assembleToolPool(context, mcpTools)` — merges built-in + MCP, deduplicates and sorts
 
 ---
 
-## Ch 04 — 启动流程
+## Ch 04 — Startup Flow
 
-**并行预取**：main.tsx 顶部利用模块加载副作用，在其他 import 还在执行时就并行触发：MDM 企业策略、Keychain（API Key / OAuth）、GrowthBook feature flags。串行需 135ms+，并行只要 ~40ms。
+**Parallel prefetch**: main.tsx exploits module-load side effects to trigger in parallel before other imports complete: MDM enterprise policy, Keychain (API Key / OAuth), GrowthBook feature flags. Serial would take 135ms+; parallel takes ~40ms.
 
-**命令分发**：Commander.js 解析参数后，所有路径最终都汇入 `launchRepl()`，差别只是传入的初始消息和配置不同。
+**Command routing**: After Commander.js parses args, all paths converge into `launchRepl()` — the only difference is the initial message and config passed in.
 
 ```
 main.tsx
-  ├─ 子命令（/mcp、/doctor、/auth…）→ 各自处理
-  └─ 主命令 → 按 flag 路由 → launchRepl()
-       ├─ --resume    恢复历史会话
-       ├─ --bridge    IDE 桥接模式
-       └─ 默认        普通交互 REPL
+  ├─ Subcommands (/mcp, /doctor, /auth…) → handled individually
+  └─ Main command → routed by flag → launchRepl()
+       ├─ --resume    Restore a historical session
+       ├─ --bridge    IDE bridge mode
+       └─ default     Standard interactive REPL
 ```
 
-**CoordinatorMode**：`src/coordinator/` 是多 Agent 团队协作模式，在启动时通过 feature flag 加载。默认**双重关闭**：① 构建时 `feature('COORDINATOR_MODE') = false`，代码不进二进制；② 即使代码存在，还需环境变量 `CLAUDE_CODE_COORDINATOR_MODE=true` 才能激活。对外版本根本进不了第一层。
+**CoordinatorMode**: `src/coordinator/` is a multi-Agent team collaboration mode loaded at startup via feature flag. Disabled by **double lock**: ① `feature('COORDINATOR_MODE') = false` at build time — code never enters the binary; ② even if the code exists, `CLAUDE_CODE_COORDINATOR_MODE=true` env var must be set. Public releases can't reach even the first gate.
 
-**多 Agent 两种方式对比**：
+**Comparison of two multi-Agent approaches**:
 
 | | AgentTool | CoordinatorMode |
 |---|---|---|
-| 默认状态 | 开启 | 关闭（实验性，内部专用）|
-| 触发 | LLM 自己决定调用 | 专职 Coordinator 主导 |
-| 定位 | 普通多 Agent | 结构化团队协作，AgentTool 进阶版 |
+| Default state | On | Off (experimental, internal only) |
+| Trigger | LLM decides to invoke it | Dedicated Coordinator drives it |
+| Role | General multi-Agent | Structured team collaboration, advanced AgentTool |
 
-日常多 Agent 走 AgentTool，CoordinatorMode 是内部实验功能，对外不可用。
+Day-to-day multi-Agent uses AgentTool; CoordinatorMode is an internal experiment, not available publicly.
 
 ---
 
-## Ch 05 — LLM 流式调用细节
+## Ch 05 — LLM Streaming Call Details
 
-### Agent：QueryEngine | queryLoop | State
+### Agent: QueryEngine | queryLoop | State
 
-**没有 Agent 类**，但是概念存在`queryLoop()`。运行时只有三层：
+**There is no Agent class**, but the concept lives in `queryLoop()`. At runtime there are only three layers:
 
-| 层 | 实体 | 跨越范围 |
+| Layer | Entity | Scope |
 |---|---|---|
-| Session 层 | `QueryEngine`（类） | 跨多次用户输入，持有 messages / 工具列表 / 权限 |
-| Loop 层 | `query()` → `queryLoop()`（函数） | 单次用户输入，多轮 LLM 调用直到无 tool_use |
-| 迭代层 | `State`（数据包） | 单轮 LLM 调用结束到下一轮开始之间 |
+| Session | `QueryEngine` (class) | Spans multiple user inputs; holds messages / tool list / permissions |
+| Loop | `query()` → `queryLoop()` (function) | Single user input, multiple LLM calls until no tool_use |
+| Iteration | `State` (data packet) | Between the end of one LLM call and the start of the next |
 
-`State`（query.ts:204）是 ReAct 每轮迭代间传递的数据包，不是枚举状态机——字段可同时激活：
+`State` (query.ts:204) is the data packet passed between ReAct iterations — not an enum state machine. Fields can be active simultaneously:
 
 ```
-工作记忆（每轮必传）
-  ├─ messages          完整对话历史，compact 后缩小，工具结果每轮追加
-  ├─ toolUseContext    工具池、权限回调、agent ID
-  └─ turnCount         当前第几轮，超 maxTurns → 退出 loop
+Working memory (passed every turn)
+  ├─ messages          Full conversation history; shrinks after compact; tool results appended each turn
+  ├─ toolUseContext    Tool pool, permission callbacks, agent ID
+  └─ turnCount         Current turn number; exceeds maxTurns → exit loop
 
-异常书签（出问题时才激活，正常流程忽略）
-  ├─ maxOutputTokensOverride      LLM 输出截断 → 本轮升至 64k 重试，下轮重置 undefined
-  ├─ maxOutputTokensRecoveryCount 升 token 无效 → 注入"请续写"消息重跑，累计到 3 次放弃
-  ├─ hasAttemptedReactiveCompact  context 超限 → 触发一次压缩重试，之后置 true 防死循环
-  ├─ stopHookActive               Stop Hook 有 blocking error → 携带错误重跑 LLM
-  ├─ autoCompactTracking          主动压缩跟踪数据（已压缩次数、连续失败计数），compact 后重置
-  └─ pendingToolUseSummary        工具摘要 Promise，下轮开始时 await 并注入 messages
+Exception bookmarks (activated only on problems; ignored in normal flow)
+  ├─ maxOutputTokensOverride      LLM output truncated → retry this turn at 64k, reset undefined next turn
+  ├─ maxOutputTokensRecoveryCount 64k still not enough → inject "please continue" message, up to 3 times then give up
+  ├─ hasAttemptedReactiveCompact  Context limit hit → trigger one compression retry, then set true to prevent loop
+  ├─ stopHookActive               Stop Hook has blocking error → inject error into messages for LLM to re-reply
+  ├─ autoCompactTracking          Active-compact tracking data (compress count, consecutive failure count); reset after compact
+  └─ pendingToolUseSummary        Tool summary Promise; awaited and injected into messages at start of next turn
 
-transition（调试用）
-  └─ 记录"为什么进入这一轮"（next_turn / reactive_compact_retry 等），供测试断言用
+transition (debug use)
+  └─ Records "why this turn was entered" (next_turn / reactive_compact_retry etc.) for test assertions
 ```
 
-**异常书签触发场景：**
+**Exception bookmark trigger scenarios:**
 
-- **maxOutputTokensOverride**：stop_reason = max_tokens（LLM 输出被截断）→ 临时升至 64k 重试当前轮，下轮重置。
-- **maxOutputTokensRecoveryCount**：升 64k 仍不够 → 注入隐藏消息 `"Output token limit hit. Resume directly..."` 让 LLM 续写，最多 3 次，超过放弃。
-- **hasAttemptedReactiveCompact**：API 返 prompt_too_long → 压缩历史重试一次，置 true 后再超限直接以 `{ reason: 'prompt_too_long' }` 退出 loop（用户看到提示，程序不卡死）。退出时不跑 Stop Hook，防死循环。
-- **stopHookActive**：Stop Hook 返回 blocking error（如检测到危险命令）→ 把错误注入 messages 让 LLM 重新回复；标志在重试期间保留，防 compact 清掉。
-- **autoCompactTracking**：主动压缩连续失败 3 次触发熔断——曾有 session 失败 3272 次、每天浪费 25 万次 API 调用。
+- **maxOutputTokensOverride**: stop_reason = max_tokens (LLM output truncated) → temporarily upgrade to 64k for current turn, reset next turn.
+- **maxOutputTokensRecoveryCount**: 64k still insufficient → inject hidden message `"Output token limit hit. Resume directly..."` to prompt LLM to continue, max 3 times then give up.
+- **hasAttemptedReactiveCompact**: API returns prompt_too_long → compress history and retry once, set true afterward; if limit is hit again, exit loop immediately with `{ reason: 'prompt_too_long' }` (user sees prompt, process doesn't hang). Stop Hook skipped on exit to prevent loops.
+- **stopHookActive**: Stop Hook returns blocking error (e.g., dangerous command detected) → inject error into messages for LLM to re-reply; flag preserved during retry to survive compact.
+- **autoCompactTracking**: 3 consecutive active-compress failures trigger circuit breaker — a real incident where a session failed 3272 times and wasted 250k API calls per day.
 
 ### Agent Loop
 
 ```text
 Agent Loop (query.ts)
 
-接收到 AssistantMessage
-  ├─ 推入 assistantMessages[]
-  ├─ block.type === 'tool_use' → 推入 toolUseBlocks[]
-  └─ 流结束
-       ├─ toolUseBlocks 为空 → loop 结束
-       └─ 非空 → 进入工具执行
-       
-       
-  ├─ 放入 assistantMessages[]   // 本轮 assistant 输出暂存
-  ├─ 若 block.type === 'tool_use'
-  │    └─ 推入 toolUseBlocks[]  // 进入 Ch 06 的"完整工具执行路径"
-  └─ 继续向外层转发
-       ├─ REPL / UI         → 追加到消息列表
-       └─ SDK / QueryEngine → 输出给调用方 + 写 transcript
+Receives AssistantMessage
+  ├─ Push to assistantMessages[]
+  ├─ block.type === 'tool_use' → push to toolUseBlocks[]
+  └─ Stream ends
+       ├─ toolUseBlocks empty → loop ends
+       └─ non-empty → enter tool execution
+
+
+  ├─ Put in assistantMessages[]   // Buffer this turn's assistant output
+  ├─ If block.type === 'tool_use'
+  │    └─ Push to toolUseBlocks[] // Enters "full tool execution path" in Ch 06
+  └─ Forward to outer layers
+       ├─ REPL / UI         → append to message list
+       └─ SDK / QueryEngine → output to caller + write transcript
   ↓
-本轮结束
-  ├─ toolResults[] 追加进 messages
-  └─ 调API传messages = [...messagesForQuery, ...assistantMessages, ...toolResults]
+Turn ends
+  ├─ toolResults[] appended to messages
+  └─ API call with messages = [...messagesForQuery, ...assistantMessages, ...toolResults]
 ```
 
-### Agent Message：AssistantMessage
+### Agent Message: AssistantMessage
 
-AssistantMessage 是 LLM => Agent 这一流向的信息层最终包装（当然还有其他流向比如tool和user都是属于UserMessage）。
+AssistantMessage is the final wrapper for the LLM → Agent information stream (other directions like tool and user belong to UserMessage).
 
 ```text
-claude.ts 拼好的 block，最终大概是这样：
-  第 1 个 block 收齐 → yield 1 条 AssistantMessage（thinking）
-  第 2 个 block 收齐 → yield 1 条 AssistantMessage（text）
-  第 3 个 block 收齐 → yield 1 条 AssistantMessage（tool_use）
-当封装成 1 条 AssistantMessage 之后，就 yield 给 query.ts
+Blocks assembled in claude.ts end up roughly like this:
+  1st block complete → yield 1 AssistantMessage (thinking)
+  2nd block complete → yield 1 AssistantMessage (text)
+  3rd block complete → yield 1 AssistantMessage (tool_use)
+Once wrapped as 1 AssistantMessage, it's yielded to query.ts
 ```
 
-所以这里的 `AssistantMessage` 不是"整轮回复最终版"，而是"**某一个 block 收齐后的出队结果**"。
-如果一轮里依次生成了 `thinking → text → tool_use`，外层就会依次收到 3 条 `AssistantMessage`，每条里的 `message.content` 都只放当前这个 block。
+So `AssistantMessage` here is not the "final complete reply for this turn" — it's the **result of a single block being dequeued after assembly**.
+If a turn generates `thinking → text → tool_use` in sequence, the outer layer receives 3 `AssistantMessage` objects, each with `message.content` holding only that one block.
 
-外层字段 `type / uuid / timestamp / requestId` 是 Claude Code 自己补的运行时信息；
-里面的 `message` 基本还是 Anthropic 原生 message 结构，只是 `content` 此时只装当前这个刚收齐的 block。
+The outer fields `type / uuid / timestamp / requestId` are runtime metadata added by Claude Code itself;
+the inner `message` mostly follows the native Anthropic message structure, but `content` at this point holds only the current block that just finished assembling.
 
-AssistantMessage 样例：
+AssistantMessage example:
 
 ```js
 {
@@ -334,1155 +335,1157 @@ AssistantMessage 样例：
     usage: {...},
     content: [
       {
-        type: 'tool_use',   // 或 text / thinking
+        type: 'tool_use',   // or text / thinking
         id: 'toolu_xxx',
         name: 'Read',
-        input: { ... }      // 在 content_block_stop 时已经拼完整
+        input: { ... }      // fully assembled at content_block_stop
       }
     ]
   }
 }
 ```
 
-这里的 `AssistantMessage` 还是"模型产出的消息块"；到了 Ch 06，它里面的 `tool_use block` 才会被当成真正的"待执行工具调用"继续往下处理。
+This `AssistantMessage` is still just the "model-produced message block"; it's not until Ch 06 that the `tool_use block` inside gets treated as an actual "pending tool call" and processed further.
 
-和 nanobot 对比：nanobot 用适配器把 Anthropic 原生格式转成统一 `LLMResponse` 抹平结构；Claude Code 基本直接沿用原生 message/block 结构，只在外层补本地元数据，并按 block 粒度逐条 yield。
+Compared to nanobot: nanobot uses an adapter to convert the native Anthropic format into a unified `LLMResponse`, leveling the structure; Claude Code essentially follows the native message/block structure, only adding local metadata at the outer layer, and yields one message per block granularity.
 
-### AssistantMessage 组装流程
+### AssistantMessage Assembly Flow
 
-**Block 是什么**：Anthropic API 一次回复的 content 是数组，每个元素是一个 block（thinking / text / tool_use），一次回复可同时包含多个 block。SSE 流式时每个 block 分批到达，claude.ts 用 `contentBlocks[]` 数组逐步拼装，收齐才封包。
+**What is a block**: The content of one Anthropic API reply is an array; each element is a block (thinking / text / tool_use); a single reply can contain multiple blocks. During SSE streaming, each block arrives in pieces — claude.ts uses a `contentBlocks[]` array to assemble incrementally, only packaging when complete.
 
 ```
-经 SDK 3 层处理后到达本处，见「SSE 分层传输机制」
+After 3-layer SDK processing, arrives here (see "SSE Layered Transport")
   ↓
-SSE event 到达 claude.ts，准备开始拼装，刚进来样子大概是 {event, content} 这样
+SSE event arrives at claude.ts, assembly begins (raw shape is roughly {event, content})
   ↓
-event [content_block_start] 新 block 开始，按类型在 contentBlocks[index] 创建空槽等待填充
+event [content_block_start] new block starts; creates empty slot at contentBlocks[index] by type
   ├─ text      → { text: '' }
-  ├─ tool_use  → { input: '' }（工具参数是 JSON，后续 delta 逐步拼成完整字符串）
-  └─ thinking  → { thinking: '', signature: '' }（signature 是 API 签发的加密签名）
+  ├─ tool_use  → { input: '' } (tool params are JSON, deltas assembled into full string)
+  └─ thinking  → { thinking: '', signature: '' } (signature is API-issued encrypted signature)
   ↓
-event [content_block_delta]  增量内容，token by token 追加到对应槽位
+event [content_block_delta]  incremental content, token by token appended to slot
   ├─ text_delta        → text += delta.text
   ├─ input_json_delta  → input += delta.partial_json
   └─ thinking_delta    → thinking += delta.thinking
   ↓
-event [content_block_stop]  block 拼装完毕，从槽位取出，封装成 AssistantMessage yield 给 query.ts
-本层任务结束
+event [content_block_stop]  block fully assembled; extract from slot, wrap as AssistantMessage, yield to query.ts
+This layer's job is done
 ─────────────────────────────
-工具执行完成后，结果写回 messages 前做大小检查：
+After tool execution completes, size check before writing results back to messages:
 
-[单条结果]
-  ├─ ≤ 50k chars  → 直接放入 messages
-  └─ > 50k chars  → 写磁盘（session/tool-results/{id}.txt）
-                    模型收到：2000字节预览 + 文件路径（<persisted-output> 包裹）
-                    模型可用 FileReadTool 读完整内容
+[Single result]
+  ├─ ≤ 50k chars  → put directly into messages
+  └─ > 50k chars  → write to disk (session/tool-results/{id}.txt)
+                    model receives: 2000-byte preview + file path (wrapped in <persisted-output>)
+                    model can use FileReadTool to read the full content
 
-[单轮所有工具结果总量]
-  ├─ ≤ 200k chars → 不处理
-  └─ > 200k chars → 最大的几条持久化，直到低于阈值
+[All tool results total for this turn]
+  ├─ ≤ 200k chars → no action
+  └─ > 200k chars → persist the largest entries until below threshold
 ```
 
-### SSE 分层传输机制
+### SSE Layered Transport
 
-A社的 Anthropic API 服务端返回每条消息长这样（event+data）：
+The Anthropic API server returns each message like this (event+data):
 
 ```
 event: content_block_start
 data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}
 
 event: content_block_delta
-data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"我来分析"}}
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Let me analyze"}}
 
 event: content_block_stop
 data: {"type":"content_block_stop","index":0}
 ```
 
-SDK 在 claude.ts 和 TCP 之间做了 **3 层处理**，每层自己做缓冲，不依赖下层，最终确保每一个 block 都是完整的：
+The SDK inserts **3 processing layers** between claude.ts and TCP, each with its own buffer, independent of the layers below, ensuring every block arrives complete:
 
 ```
-TCP 字节流（可在任意字节截断）
+TCP byte stream (can be cut at any byte)
   ↓
-  第1层 iterSSEChunks
-    字节缓冲区累积，扫到 \n\n 才 yield 一条完整 SSE 块，否则继续等
+  Layer 1: iterSSEChunks
+    Byte buffer accumulates; yields one complete SSE chunk only when \n\n is found
   ↓
-  第2层 SSEDecoder
-    逐行读：event: 行存类型，data: 行存内容
-    遇到空行（\n\n 的第二个 \n）→ 攒好的字段组成 {event, data} yield 出去
+  Layer 2: SSEDecoder
+    Reads line by line: "event:" line stores type, "data:" line stores content
+    On blank line (\n\n's second \n) → assembled fields form {event, data} and yield
   ↓
-  第3层 fromSSEResponse
-    按 event 类型白名单过滤 + 反序列化 JSON.parse(data) → yield {type, index, ...}
+  Layer 3: fromSSEResponse
+    Whitelist-filter by event type + deserialize JSON.parse(data) → yield {type, index, ...}
   ↓
-claude.ts 收到完整事件对象，进入 block 拼装（见「Message 组装」）
+claude.ts receives complete event objects, enters block assembly (see "Message Assembly")
 ```
 
-每层自己做缓冲保证完整性，不依赖下层。claude.ts 拿到的是**事件流**，不是字节流，也不是组装好的 block。
+Each layer buffers for completeness independently. claude.ts receives an **event stream**, not a byte stream and not pre-assembled blocks.
 
-**与 nanobot 对比**：
+**Comparison with nanobot**:
 
-| 维度 | nanobot | Claude Code | 优劣 |
+| Dimension | nanobot | Claude Code | Winner |
 |---|---|---|---|
-| 文字输出 | 等整个响应结束才返回 | 每个 token 立即 yield | CC ✅ 体验更好 |
-| 工具参数传输 | 响应结束后整体解析 | input_json_delta 边收边拼 | CC ✅ 更早可用 |
-| 工具结果超限 | 直接截断，内容丢失 | 持久化磁盘，模型可完整读取 | CC ✅ 信息不丢失 |
-| Thinking 支持 | 作为字段返回，无流式 | thinking block 独立流式累加 | CC ✅ |
-| 复杂度 | 简单直接 | SSE 状态机，多 block 并行 | nanobot ✅ 更易理解 |
-| 多 block 回复 | 单次响应只有一段内容 | 一次回复可含 thinking+text+多工具 | CC ✅ 表达能力强 |
+| Text output | Waits for entire response before returning | Yields each token immediately | CC ✅ better UX |
+| Tool param delivery | Parses after full response | input_json_delta assembled incrementally | CC ✅ available sooner |
+| Oversized tool results | Direct truncation, content lost | Persisted to disk, model can read fully | CC ✅ no data loss |
+| Thinking support | Returned as a field, no streaming | thinking block streams independently | CC ✅ |
+| Complexity | Simple and direct | SSE state machine, multi-block parallel | nanobot ✅ easier to understand |
+| Multi-block replies | Single-segment response | One reply can contain thinking+text+multiple tools | CC ✅ richer expression |
 
 ---
 
-## Ch 06 — 工具调用系统
+## Ch 06 — Tool Invocation System
 
-### Tool 接口设计
+### Tool Interface Design
 
-定义在 `src/Tool.ts`：
+Defined in `src/Tool.ts`:
 
-| 字段 | 用途 | nanobot 有？ |
+| Field | Purpose | In nanobot? |
 |---|---|---|
-| `name` | 工具名，LLM 按名字调用 | ✅ |
-| `prompt()` | 生成给 LLM 的工具说明，注入 API 的 tools 字段 | ✅ 但静态字符串 |
-| `description()` | 生成给用户看的操作描述，用于权限弹窗展示 | ❌ |
-| `inputSchema` (Zod) | 参数结构校验 | ✅ JSON Schema |
-| `call()` | 实际执行函数 | ✅ |
-| `isConcurrencySafe()` | 调度层用，决定能否并发执行 | ❌ |
-| `isReadOnly()` | 权限判断，只读命令不需用户确认 | ❌ |
-| `isDestructive()` | UI 警示用，MCP 列表标红，不影响执行 | ❌ |
-| `interruptBehavior()` | Ctrl+C 时 cancel 立刻停 / block 等完成 | ❌ |
-| `maxResultSizeChars` | 结果大小上限，超限持久化磁盘 | ❌ |
+| `name` | Tool name; LLM invokes by name | ✅ |
+| `prompt()` | Generates tool description for LLM; injected into API's tools field | ✅ but static string |
+| `description()` | Generates human-readable description for permission dialogs | ❌ |
+| `inputSchema` (Zod) | Parameter structure validation | ✅ JSON Schema |
+| `call()` | Actual execution function | ✅ |
+| `isConcurrencySafe()` | Used by scheduler to decide concurrent execution | ❌ |
+| `isReadOnly()` | Permission check; read-only tools need no user confirmation | ❌ |
+| `isDestructive()` | UI warning only; marks tool red in MCP list, doesn't affect execution | ❌ |
+| `interruptBehavior()` | On Ctrl+C: cancel (stop immediately) / block (wait for completion) | ❌ |
+| `maxResultSizeChars` | Result size limit; over limit → persist to disk | ❌ |
 
-nanobot 工具接口扁平，调度层不知道工具"性格"，只能串行。Claude Code 工具自己声明行为，调度层据此决定并发还是串行。
+nanobot's tool interface is flat — the scheduler knows nothing about tool "personality" and can only run serially. Claude Code tools declare their own behavior; the scheduler decides concurrency vs. serial accordingly.
 
-### 完整工具执行路径（LLM 返回 → 结果追回）
+### Full Tool Execution Path (LLM return → result collection)
 
-**[1] SSE 流识别 tool_use（claude.ts）**
-
-```
-前面已经讲过
-```
-
-**[2] query.ts 收集（query.ts）**
+**[1] SSE stream identifies tool_use (claude.ts)**
 
 ```
-前面已经讲过，存在AssistantMessage 的 block.type === 'tool_use' → 推入 toolUseBlocks[]
+Already covered above
 ```
 
-**[3] 分批调度（toolOrchestration.ts）**
+**[2] query.ts collects (query.ts)**
+
+```
+Already covered above — block.type === 'tool_use' in AssistantMessage → push to toolUseBlocks[]
+```
+
+**[3] Batch scheduling (toolOrchestration.ts)**
 ```
 runTools(toolUseBlocks)
-  → partitionToolCalls()  按 isConcurrencySafe 分批
-       ├─ [Grep, Glob] → 并发（连续 safe，最大并发 10）
-       ├─ [Bash]       → 串行（unsafe）
-       └─ [Grep]       → 并发
-  → 每批结果 yield → query.ts 收集进 toolResults[]
+  → partitionToolCalls()  partition by isConcurrencySafe
+       ├─ [Grep, Glob] → concurrent (consecutive safe, max concurrency 10)
+       ├─ [Bash]       → serial (unsafe)
+       └─ [Grep]       → concurrent
+  → each batch result yield → query.ts collects into toolResults[]
 ```
 
-`isConcurrencySafe` 由工具自己实现，三种模式：
+`isConcurrencySafe` is implemented by each tool, three modes:
 
-- 纯读工具 → 硬编码 `true`；状态变更工具 → 硬编码 `false`；未实现 → 默认 `false`
-- BashTool 特殊：解析实际命令动态判断，`git log` 为 true，`rm` 为 false
-- 调度层只调用，不主观判断
+- Pure read tools → hardcoded `true`; state-mutating tools → hardcoded `false`; not implemented → default `false`
+- BashTool is special: parses the actual command dynamically — `git log` is true, `rm` is false
+- The scheduler only calls it, never makes its own judgment
 
-**[4] 单工具执行（toolExecution.ts）**
+**[4] Single-tool execution (toolExecution.ts)**
 ```
-runToolUse(单个 block)
-  ├─ 按 name 查找工具
-  ├─ Zod 校验参数
-  ├─ PreToolUse hooks → 可修改 input，或 block 执行
-  ├─ canUseTool() 权限判断
-  │    ├─ isReadOnly() → 静态白名单（git log/grep/ls 等），不弹窗
-  │    └─ 非只读 → 弹窗让用户确认
-  ├─ denied → 返回 error tool_result
-  ├─ allowed → tool.call() 真正执行
+runToolUse(single block)
+  ├─ Look up tool by name
+  ├─ Zod validate params
+  ├─ PreToolUse hooks → can modify input, or block execution
+  ├─ canUseTool() permission check
+  │    ├─ isReadOnly() → static whitelist (git log/grep/ls etc.), no dialog
+  │    └─ non-read-only → show confirmation dialog
+  ├─ denied → return error tool_result
+  ├─ allowed → tool.call() actual execution
   └─ PostToolUse hooks
-       ├─ MCP tool → 可替换 toolOutput
-       └─ 普通 tool → 追加额外消息
+       ├─ MCP tool → can replace toolOutput
+       └─ Regular tool → append extra messages
 ```
 
-**[5] 结果追回（query.ts）**
+**[5] Result collection (query.ts)**
 ```
-toolResults[] 追加进 messages → continue → 下一轮调 LLM
+toolResults[] appended to messages → continue → next LLM call
 ```
 
-**nanobot 对比**：无权限系统、无 hooks、无并发调度，工具直接串行 call()。
+**nanobot comparison**: no permission system, no hooks, no concurrent scheduling — tools are called serially and directly.
 
 ---
 
-## Ch 07 — 流式执行引擎（默认关闭）
+## Ch 07 — Streaming Execution Engine (disabled by default)
 
-实验性引擎（`config.gates.streamingToolExecution`，**默认关闭**），LLM 流式返回期间 tool_use block 一到手就立即入队执行，不等流结束。
+Experimental engine (`config.gates.streamingToolExecution`, **disabled by default**): during LLM streaming, tool_use blocks are queued for execution as soon as they arrive, without waiting for the stream to end.
 
-### StreamingToolExecutor 完整流程
+### StreamingToolExecutor Full Flow
 
 ```
-创建：queryLoop 开始时 new StreamingToolExecutor()
+Created: new StreamingToolExecutor() at start of queryLoop
   ↓
-LLM 流式期间：
-├─ 收到 tool_use block → addTool() 入队（status = 'queued'）
-├─ 工具后台并发执行（按并发规则）
-└─ query.ts 定期调用 getCompletedResults() 输出已完成的（非阻塞）
+During LLM streaming:
+├─ Receive tool_use block → addTool() enqueue (status = 'queued')
+├─ Tools execute concurrently in background (per concurrency rules)
+└─ query.ts periodically calls getCompletedResults() to output finished ones (non-blocking)
   ↓
-LLM 流式结束：
-└─ query.ts 调用 getRemainingResults()（阻塞）
-    └─ 内部循环调用 getCompletedResults() 直到所有工具完成
+After LLM stream ends:
+└─ query.ts calls getRemainingResults() (blocking)
+    └─ Internal loop calls getCompletedResults() until all tools complete
 ```
 
-### 单个 Tool 状态机
+### Single Tool State Machine
 
-**ToolStatus**：
+**ToolStatus**:
 
-| 状态 | 含义 | 进入条件 | 流转到 |
-|------|------|----------|--------|
-| `queued` | 已入队，等待调度 | `addTool()` 调用 | `executing` |
-| `executing` | 执行中 | `canExecuteTool()` 为 true | `completed` |
-| `completed` | 执行结束，结果就绪 | `collectResults()` 完成（含合成错误）| `yielded` |
-| `yielded` | 结果已消费，终态 | `getCompletedResults()` 输出后 | 无 |
+| State | Meaning | Entry condition | Transitions to |
+|------|---------|----------------|----------------|
+| `queued` | Enqueued, awaiting scheduling | `addTool()` called | `executing` |
+| `executing` | In progress | `canExecuteTool()` is true | `completed` |
+| `completed` | Execution finished, result ready | `collectResults()` done (including synthesized errors) | `yielded` |
+| `yielded` | Result consumed, terminal state | After `getCompletedResults()` outputs it | none |
 
-无失败状态——失败工具收到合成 error tool_result 后直接进入 `completed`。
+No failure state — failed tools receive a synthesized error tool_result and go directly to `completed`.
 
-**并发规则**（`canExecuteTool`）：无 executing 工具时任何工具可执行；有 executing 时，新工具和所有 executing 都是 safe 才可并发，否则等待。unsafe 工具独占执行。
+**Concurrency rules** (`canExecuteTool`): any tool can execute when no tools are executing; when tools are executing, the new tool and all executing tools must all be safe to allow concurrency, otherwise wait. Unsafe tools run exclusively.
 
-### 工具执行与输出流程
+### Tool Execution and Output Flow
 
-确保流式执行的主要的逻辑在 `getCompletedResults` 这个方法里。
+The main logic ensuring streaming execution lives in the `getCompletedResults` method.
 
 ```
-核心总结：
-├─ unsafe 工具独占执行 + 阻塞后续输出（保证执行顺序和安全）
-├─ safe 工具可并发 + 按完成顺序输出（可乱序）
-└─ 外部拼接 tool 结果时，通过 tool_use_id 将 tool_result 匹配到对应的 tool_use，并不依赖输出顺序
+Core summary:
+├─ unsafe tools run exclusively + block subsequent output (guarantees execution order and safety)
+├─ safe tools can run concurrently + output in completion order (may be out of arrival order)
+└─ When assembling tool results externally, tool_use_id matches tool_result to tool_use — order-independent
 
-详细流程：
-getRemainingResults() 主循环
-├─ while (还有未完成的工具)
-│   ├─ processQueue() — 按并发规则启动 queued 工具
-│   │   └─ for (tool of tools 按接收顺序)
+Detailed flow:
+getRemainingResults() main loop
+├─ while (tools with unfinished work remain)
+│   ├─ processQueue() — start queued tools per concurrency rules
+│   │   └─ for (tool of tools in arrival order)
 │   │       ├─ if (status !== 'queued') → continue
-│   │       ├─ 并发规则检查：
-│   │       │   executingTools = 筛选 status === 'executing' 的工具
-│   │       │   canExecute = executingTools 为空
-│   │       │             || (tool 是 safe && 所有 executingTools 都是 safe)
+│   │       ├─ Concurrency check:
+│   │       │   executingTools = filter tools with status === 'executing'
+│   │       │   canExecute = executingTools is empty
+│   │       │             || (tool is safe && all executingTools are safe)
 │   │       ├─ if (canExecute)
 │   │       │   ├─ status = 'executing'
-│   │       │   └─ 启动 tool.call()
+│   │       │   └─ start tool.call()
 │   │       └─ else if (!tool.isConcurrencySafe)
-│   │           └─ break — unsafe 工具等待，阻塞后续调度
+│   │           └─ break — unsafe tool waits, blocks further scheduling
 │   │
-│   ├─ getCompletedResults() — 非阻塞（每次循环都调用）
-│   │   └─ for (tool of tools 按接收顺序)
-│   │       ├─ 优先输出进度消息（while pendingProgress 非空 → yield）
+│   ├─ getCompletedResults() — non-blocking (called every loop iteration)
+│   │   └─ for (tool of tools in arrival order)
+│   │       ├─ Output progress messages first (while pendingProgress non-empty → yield)
 │   │       ├─ if (status === 'yielded') → continue
 │   │       ├─ if (status === 'completed')
 │   │       │   ├─ yield tool.results
 │   │       │   └─ status = 'yielded'
 │   │       └─ else if (status === 'executing' && !tool.isConcurrencySafe)
-│   │           └─ break — unsafe 工具执行中，阻塞后续输出
+│   │           └─ break — unsafe tool executing, blocks subsequent output
 │   │
-│   └─ if (有工具在执行 && 没有完成的 && 没有进度)
-│       └─ await Promise.race(所有执行中的 promise) — 等待任一完成
+│   └─ if (tools executing && none completed && no progress)
+│       └─ await Promise.race(all executing promises) — wait for any to complete
 │
-└─ 最后再调一次 getCompletedResults() — 输出剩余结果
+└─ Call getCompletedResults() once more at the end — output remaining results
 ```
 
-### 三层 AbortController 架构
+### Three-Layer AbortController Architecture
 
-**重要**：StreamingToolExecutor 由 `config.gates.streamingToolExecution` 控制，**默认关闭**。关闭时走 `runTools()` 路径，只有第 1 层 `toolUseContext.abortController`，无三层结构。
+**Important**: StreamingToolExecutor is controlled by `config.gates.streamingToolExecution`, **disabled by default**. When disabled, takes the `runTools()` path with only Layer 1 `toolUseContext.abortController` — no three-layer structure.
 
-**概念层级与 AbortController 对应**（父子单向传播：父 abort → 子自动 abort；子 abort → 父不受影响）：
+**Conceptual layers and AbortController mapping** (parent-child one-way propagation: parent abort → child auto-aborts; child abort → parent unaffected):
 
 ```
-Agent 层（整个对话轮次）
+Agent layer (entire conversation turn)
 ├─ query.ts: queryLoop()
 ├─ AbortController: toolUseContext.abortController
-└─ 生命周期：整个 query 循环
-  ↓ 创建子级
+└─ Lifecycle: entire query loop
+  ↓ creates child
 
-工具编排层（兄弟工具批次：多个工具可能共享一个批次）
-├─ StreamingToolExecutor.ts: 构造函数
+Tool orchestration layer (sibling tool batch: multiple tools may share a batch)
+├─ StreamingToolExecutor.ts: constructor
 ├─ AbortController: siblingAbortController
-└─ 生命周期：单批次工具（单次 assistant message）
-  ↓ 创建子级
+└─ Lifecycle: single batch of tools (single assistant message)
+  ↓ creates child
 
-单个工具层（单个工具执行）
+Single tool layer (single tool execution)
 ├─ StreamingToolExecutor.ts: processQueue()
 ├─ AbortController: toolAbortController
-└─ 生命周期：单个工具执行
-  ↓ 传递 signal
+└─ Lifecycle: single tool execution
+  ↓ passes signal
 
-Tool 实现（BashTool/GrepTool）
-└─ 接收 signal（只读），监听 signal.aborted
+Tool implementation (BashTool/GrepTool)
+└─ Receives signal (read-only), listens to signal.aborted
 ```
 
-**为什么分三层**：
+**Why three layers**:
 
 ```
-用户 Ctrl+C → 停所有（第 1 层 abort，全链自动 abort）
-Bash 出错 → 停兄弟工具，query 继续（第 2 层 abort，第 1 层不受影响）
-权限拒绝 → 停整个 query（第 3 层主动冒泡到第 1 层）
+User Ctrl+C → stop everything (Layer 1 abort, entire chain auto-aborts)
+Bash error → stop siblings, query continues (Layer 2 abort, Layer 1 unaffected)
+Permission denied → stop entire query (Layer 3 manually bubbles up to Layer 1)
 ```
 
 ---
 
-## Ch 08 — Thinking 推理模式
+## Ch 08 — Thinking / Reasoning Mode
 
-### Thinking Config 与模型支持
+### Thinking Config and Model Support
 
-定义在 `src/utils/thinking.ts`，三种类型：
+Defined in `src/utils/thinking.ts`, three types:
 
-| 类型 | 含义 | 适用 |
+| Type | Meaning | Applicable to |
 |---|---|---|
-| `adaptive` | 模型自决推理量 | 新模型默认 |
-| `enabled + budgetTokens` | 固定 token 预算 | 旧模型 |
-| `disabled` | 关闭 thinking | — |
+| `adaptive` | Model decides its own reasoning budget | New models (default) |
+| `enabled + budgetTokens` | Fixed token budget | Older models |
+| `disabled` | Thinking disabled | — |
 
-**模型支持范围**：
+**Model support scope**:
 
-- thinking：1P/Foundry 全部 Claude 4+；3P（Bedrock/Vertex）仅 Sonnet 4+ / Opus 4+
-- adaptive 模式：仅 opus-4-6 / sonnet-4-6（未知新 1P 模型默认 true，向前兼容）
+- thinking: all Claude 4+ on 1P/Foundry; 3P (Bedrock/Vertex) only Sonnet 4+ / Opus 4+
+- adaptive mode: only opus-4-6 / sonnet-4-6 (unknown new 1P models default to true, forward-compatible)
 
-**API 构造**：支持 adaptive 的模型发 `{ type: 'adaptive' }`；否则发 `{ budget_tokens: min(maxOutput-1, budgetTokens) }`。
+**API construction**: models supporting adaptive send `{ type: 'adaptive' }`; otherwise send `{ budget_tokens: min(maxOutput-1, budgetTokens) }`.
 
-### 发送给 LLM 的 Thinking Block 约束（3条）
+### Thinking Block Constraints for LLM (3 rules)
 
-**给LLM发的 API 硬约束**（违反返回 400）：
+**Hard API constraints** (violating returns 400):
 
-1. 若上下文含 thinking block 的历史，那么本次 budget 必须 > 0
-2. thinking block 不能是 AssistantMessage 的最后一个 block
-3. 有工具调用时，`thinking → tool_use → tool_result → 下轮 assistant` 整链不能断
+1. If context contains thinking blocks in history, current budget must be > 0
+2. thinking block cannot be the last block in an AssistantMessage
+3. With tool calls, the chain `thinking → tool_use → tool_result → next assistant` must not be broken
 
-**签名机制**：thinking block 内嵌加密签名，绑定模型 + API Key，不可跨模型/跨账号复用。
+**Signature mechanism**: thinking blocks embed an encrypted signature bound to model + API Key; cannot be reused across models or accounts.
 
-**清除时机**：切换 fallback 模型、`/login` 换账号 → `stripSignatureBlocks()` 清除历史 thinking block；streaming 中途重试 → yield tombstone 从 UI 和历史中删除。
+**When cleared**: switching to fallback model, `/login` to change account → `stripSignatureBlocks()` removes historical thinking blocks; mid-stream retry → yield tombstone to delete from UI and history.
 
-**服务端保留**：`context-management-2025-06-27` beta，Claude 4+ 且 provider 为 firstParty/Foundry 时启用；Bedrock/Vertex 不触发；compaction 时由服务端保留 thinking block。
+**Server-side retention**: `context-management-2025-06-27` beta, enabled for Claude 4+ when provider is firstParty/Foundry; not triggered on Bedrock/Vertex; during compaction, server retains thinking blocks.
 
 ---
 
-## Ch 09 — Task 系统
+## Ch 09 — Task System
 
-### 持久化任务看板
+### Persistent Task Board
 
-不同于 `toolUseBlocks[]`（当轮执行即丢弃），Task 是**跨轮次、跨进程**的持久化协调机制。核心用途：LLM 将复杂请求拆解为多条 Task，由多个 subAgent 自主认领并行执行。
+Unlike `toolUseBlocks[]` (discarded after current-turn execution), Tasks are a **cross-turn, cross-process** persistent coordination mechanism. Core use: LLM decomposes complex requests into multiple Tasks, claimed and executed in parallel by multiple subAgents.
 
 ```
-Task 数据结构（src/utils/tasks.ts）
-  ├─ id          自增数字（文件名即 ID）
-  ├─ subject     任务标题
-  ├─ description 详细说明（跨 Agent 传递上下文的唯一载体）
+Task data structure (src/utils/tasks.ts)
+  ├─ id          Auto-increment number (filename is the ID)
+  ├─ subject     Task title
+  ├─ description Detailed description (sole carrier of context passed across Agents)
   ├─ status      pending → in_progress → completed
-  ├─ owner       认领它的 agent ID
-  ├─ blocks      本任务阻塞的其他任务 ID[]
-  ├─ blockedBy   阻塞本任务的任务 ID[]（DAG 依赖图）
-  └─ metadata    任意附加数据
+  ├─ owner       Agent ID that claimed it
+  ├─ blocks      IDs of tasks this task is blocking[]
+  ├─ blockedBy   IDs of tasks blocking this task[] (DAG dependency graph)
+  └─ metadata    Arbitrary extra data
 ```
 
-High Water Mark：`max(文件最大ID, 历史记录ID)`，防止 reset 后 ID 复用。
+High Water Mark: `max(max file ID, historical record ID)` — prevents ID reuse after reset.
 
-### taskListId 优先级
+### taskListId Priority
 
-存储：`~/.claude/tasks/<taskListId>/`，每条 Task 一个 JSON 文件，session 结束不清理。taskListId 对 LLM 透明，框架在每次工具调用时内部静默解析。
+Storage: `~/.claude/tasks/<taskListId>/`, one JSON file per Task, not cleaned up after session ends. taskListId is transparent to LLM; the framework silently resolves it internally on each tool call.
 
 ```
-优先级（高→低）
-  ├─ CLAUDE_CODE_TASK_LIST_ID 环境变量    外部强制指定
-  ├─ in-process teammate 上下文           同进程 teammate 用 leader teamName
-  ├─ CLAUDE_CODE_TEAM_NAME 环境变量       进程外 teammate（tmux/iTerm2 注入）
-  ├─ leaderTeamName（内存变量）           leader 调 TeamCreate 时设置
-  └─ sessionId                           兜底，单 Agent 独立隔离
+Priority (high → low)
+  ├─ CLAUDE_CODE_TASK_LIST_ID env var    Externally forced
+  ├─ in-process teammate context         Same-process teammate uses leader teamName
+  ├─ CLAUDE_CODE_TEAM_NAME env var       Out-of-process teammate (tmux/iTerm2 injection)
+  ├─ leaderTeamName (in-memory var)      Set when leader calls TeamCreate
+  └─ sessionId                          Fallback, single-Agent isolated
 ```
 
-### 两级锁保证任务原子性
+### Two-Level Locking for Task Atomicity
 
-锁完全靠磁盘竞争实现，内存中无锁变量。`proper-lockfile` 在目标文件旁创建 `.lock` 文件，OS 保证创建原子性，进程崩溃后有 stale lock 检测（检查 mtime）。
+Locking is entirely disk-based; no in-memory lock variables. `proper-lockfile` creates a `.lock` file next to the target file; OS guarantees creation atomicity; stale lock detection available after process crash (checks mtime).
 
-| 锁粒度 | 锁的目标文件 | 用于 |
+| Lock granularity | Target file | Used for |
 |--------|-------------|------|
-| 任务级锁 | `<id>.json`（旁边创建 `<id>.json.lock`）| updateTask / 普通认领 |
-| 列表级锁 | `.lock`（tasks 目录下预建空文件）| createTask / resetTask / 严格认领 |
+| Task-level lock | `<id>.json` (creates `<id>.json.lock` alongside) | updateTask / regular claim |
+| List-level lock | `.lock` (pre-built empty file in tasks dir) | createTask / resetTask / strict claim |
 
-失败时指数退避重试，最多 30 次：
+Exponential backoff retry on failure, max 30 tries:
 
 ```
-等待时间 = min(5 × 2^n, 100) ms
-第1次 10ms → 第2次 20ms → … → 第5次起 100ms（触顶）
-总上限 ≈ 2.6s，目标：支撑 10+ 并发 swarm Agent
+Wait time = min(5 × 2^n, 100) ms
+1st: 10ms → 2nd: 20ms → … → 5th onward: 100ms (cap reached)
+Total ceiling ≈ 2.6s, goal: support 10+ concurrent swarm Agents
 ```
 
-### Agent 领取任务执行流程
+### Agent Task Claim and Execution Flow
 
-涉及方法：
+Methods involved:
 
-| 方法 | 工具 | 作用 |
+| Method | Tool | Purpose |
 |------|------|------|
-| `createTask()` | TaskCreateTool | 创建，初始 pending，blocks/blockedBy 为空 |
-| `listTasks()` | TaskListTool | 列出所有 Task（无锁读） |
-| `getTask()` | TaskGetTool | 读取单条完整 Task |
-| `updateTask()` | TaskUpdateTool | 更新字段（status/owner/description 等）\| 内部可调 deleteTask 删除 |
-| `blockTask()` | TaskUpdateTool(addBlocks) | 双向写 blocks/blockedBy 建立依赖 |
-| `claimTask()` | — | tasks.ts 内部函数，swarm 严格认领用，含原子 checkAgentBusy；TaskUpdateTool 日常直接用 updateTask 不走此路径 |
+| `createTask()` | TaskCreateTool | Create; initially pending, blocks/blockedBy empty |
+| `listTasks()` | TaskListTool | List all Tasks (lock-free read) |
+| `getTask()` | TaskGetTool | Read a single complete Task |
+| `updateTask()` | TaskUpdateTool | Update fields (status/owner/description etc.) \| can call deleteTask internally |
+| `blockTask()` | TaskUpdateTool(addBlocks) | Bidirectionally write blocks/blockedBy to establish dependency |
+| `claimTask()` | — | Internal tasks.ts function for strict swarm claim, includes atomic checkAgentBusy; TaskUpdateTool in normal use calls updateTask directly, not this path |
 
-以 Task #2 依赖 Task #1 为例：
+Example with Task #2 depending on Task #1:
 
 ```
-LLM 拆解请求 → 决定创建两个串行 Task
+LLM decomposes request → decides to create two serial Tasks
   ↓
 TaskCreateTool × 2
-  ├─ createTask() → 获列表锁 → 写 ~/.claude/tasks/<id>/1.json { status:pending, blockedBy:[] }
-  └─ createTask() → 获列表锁 → 写 2.json { status:pending, blockedBy:["1"] }
+  ├─ createTask() → acquire list lock → write ~/.claude/tasks/<id>/1.json { status:pending, blockedBy:[] }
+  └─ createTask() → acquire list lock → write 2.json { status:pending, blockedBy:["1"] }
   ↓
-TaskUpdateTool → blockTask() → 双向写 1.blocks=["2"], 2.blockedBy=["1"]
+TaskUpdateTool → blockTask() → bidirectional write: 1.blocks=["2"], 2.blockedBy=["1"]
   ↓
-AgentTool 派出 Agent A、Agent B 并发启动
+AgentTool dispatches Agent A and Agent B, both start concurrently
   │
   ├─ Agent A
-  │    TaskListTool → listTasks()（无锁读所有 .json）
-  │    找到 Task #1（pending，blockedBy 空）
-  │    TaskUpdateTool → updateTask() → 获任务级锁 → 写 in_progress + owner=A
-  │    [执行工作：toolUseBlocks 多轮 Read/Grep/Edit/Bash]
-  │    结果写入文件（FileWriteTool）
-  │    TaskUpdateTool → updateTask() → 写 completed
+  │    TaskListTool → listTasks() (lock-free read of all .json)
+  │    Finds Task #1 (pending, blockedBy empty)
+  │    TaskUpdateTool → updateTask() → acquire task-level lock → write in_progress + owner=A
+  │    [Do work: multiple turns of Read/Grep/Edit/Bash toolUseBlocks]
+  │    Write results to file (FileWriteTool)
+  │    TaskUpdateTool → updateTask() → write completed
   │
   └─ Agent B
        TaskListTool → listTasks()
-       找到 Task #2，blockedBy=["1"]，Task #1 未 completed → 阻断，轮询等待
-       Task #1 completed 后：
-       TaskUpdateTool → updateTask() → 获任务级锁 → 写 in_progress + owner=B
-       TaskGetTool → getTask("2") → 读 description（含 A 写的文件路径）
-       Read(文件路径) → 拿到 Task #1 输出
-       [执行工作]
-       TaskUpdateTool → updateTask() → 写 completed
+       Finds Task #2, blockedBy=["1"], Task #1 not completed → blocked, polls and waits
+       After Task #1 completes:
+       TaskUpdateTool → updateTask() → acquire task-level lock → write in_progress + owner=B
+       TaskGetTool → getTask("2") → read description (contains file path written by A)
+       Read(file path) → get Task #1 output
+       [Do work]
+       TaskUpdateTool → updateTask() → write completed
 ```
 
-**框架只查验 blockedBy，不传递结果**：跨 Agent 输出靠 description 里约定路径 + 主动读文件，语义层全托管给 LLM。
+**The framework only checks blockedBy, never passes results**: cross-Agent output relies on agreed-upon paths in description + active file reads; the semantic layer is entirely delegated to the LLM.
 
 ---
 
-## Ch 10 — Skill 系统
+## Ch 10 — Skill System
 
-**Skill 是 Markdown 模板 + 执行器。**用户输入 `/simplify`，框架把模板展开成 `ContentBlockParam[]`，以 `role: user` 注入对话——等价于用户手动粘贴一段长 prompt。代码类型是 `Command.type === 'prompt'`（`PromptCommand`），关键字段：
+**A Skill is a Markdown template + executor.** When the user types `/simplify`, the framework expands the template into `ContentBlockParam[]` and injects it into the conversation with `role: user` — equivalent to the user manually pasting a long prompt. The code type is `Command.type === 'prompt'` (`PromptCommand`), key fields:
 
 ```
-PromptCommand 关键字段
-  ├─ name              斜杠命令名（/simplify → name: 'simplify'）
-  ├─ description       typeahead 显示文字
-  ├─ source            来源：bundled / userSettings / projectSettings / mcp / plugin
-  ├─ loadedFrom        加载方式：bundled / skills / mcp / plugin / managed
-  ├─ allowedTools      此 skill 额外授权的工具列表
-  ├─ context           执行模式：'inline'（默认）/ 'fork'
-  ├─ agent             fork 时使用的subAgent 类型（默认 'general-purpose'）
-  ├─ model             指定模型，不填继承当前会话
-  ├─ userInvocable     false → 仅模型可调用，用户 /skill 报错
-  ├─ hooks             skill 激活时挂载的 hooks
-  ├─ effort            传给subAgent 的 effort 级别
+PromptCommand key fields
+  ├─ name              Slash command name (/simplify → name: 'simplify')
+  ├─ description       Text shown in typeahead
+  ├─ source            Origin: bundled / userSettings / projectSettings / mcp / plugin
+  ├─ loadedFrom        Load method: bundled / skills / mcp / plugin / managed
+  ├─ allowedTools      Extra tools authorized by this skill
+  ├─ context           Execution mode: 'inline' (default) / 'fork'
+  ├─ agent             subAgent type used in fork mode (default 'general-purpose')
+  ├─ model             Specified model; inherits current session if unset
+  ├─ userInvocable     false → only model can invoke; /skill by user returns error
+  ├─ hooks             Hooks registered when skill activates
+  ├─ effort            Effort level passed to subAgent
   └─ getPromptForCommand(args, ctx) → ContentBlockParam[]
 ```
 
-`/simplify` 触发后往 messages 插 3 条：标题行（用户可见）、Skill 正文（`isMeta: true`，仅 LLM 可见）、权限包（allowedTools / model）。
+After `/simplify` triggers, 3 messages are inserted into messages: title line (user-visible), Skill body (`isMeta: true`, LLM-only), permission package (allowedTools / model).
 
-**三种来源**（`loadedFrom`）：bundled（编译进二进制，启动注册）、disk（`.claude/skills/` Markdown 文件）、mcp（stub，跳过）。disk skill 三层优先级：policy > user（`~/.claude/skills/`）> project（`.claude/skills/`）。
+**Three sources** (`loadedFrom`): bundled (compiled into binary, registered on startup), disk (`.claude/skills/` Markdown files), mcp (stub, skipped). Disk skill three-level priority: policy > user (`~/.claude/skills/`) > project (`.claude/skills/`).
 
-**SkillTool** 是模型主动触发的路径：LLM 像调工具一样 `{ name: 'Skill', input: { name: 'simplify' } }`，走 fork subAgent，结果以 tool_result 返回。`user-invocable: false` 的 Skill 只走此路径，用户直接 `/skill` 报错。
+**SkillTool** is the model-initiated path: LLM invokes like a tool call `{ name: 'Skill', input: { name: 'simplify' } }`, runs fork subAgent, result returned as tool_result. `user-invocable: false` Skills only travel this path; user typing `/skill` returns an error.
 
 | | nanobot | Claude Code |
 |---|---|---|
-| 可复用工作流 | 无 | Skill 系统 |
-| subAgent 触发 | 手动构造 | fork 自动 / SkillTool |
-| 模型主动触发 | 不支持 | SkillTool |
+| Reusable workflows | None | Skill system |
+| subAgent trigger | Manual construction | fork automatic / SkillTool |
+| Model-initiated trigger | Not supported | SkillTool |
 
-### Skill 自定义（disk skill）
+### Custom Skill (disk skill)
 
-Markdown 文件放入 `.claude/skills/` 即可，文件名即命令名：
+Drop a Markdown file into `.claude/skills/` — filename is the command name:
 
 ```
 ---
-description: 代码审查工具          # typeahead 显示，必填
-allowed-tools: Bash, Read, Grep   # 额外授权工具
-argument-hint: <PR号>             # 输入占位提示
-when_to_use: PR 合并前运行        # 告诉模型何时自动触发
-context: fork                     # inline（默认）/ fork
-model: claude-opus-4-6            # 不填则继承当前会话
-user-invocable: true              # false → 仅模型可调用
+description: Code review tool          # typeahead text, required
+allowed-tools: Bash, Read, Grep        # extra authorized tools
+argument-hint: <PR number>             # input placeholder hint
+when_to_use: Run before merging PR     # tells model when to auto-trigger
+context: fork                          # inline (default) / fork
+model: claude-opus-4-6                 # inherits current session if unset
+user-invocable: true                   # false → model-only invocation
 ---
 
-# 正文是给 LLM 的指令
+# Body is instructions for the LLM
 
-你的任务是审查 $ARGS 这个 PR...
+Your task is to review PR $ARGS...
 
-!`git log --oneline -10`          # 内联 shell，加载时执行并内联进 prompt
+!`git log --oneline -10`               # inline shell: executed at load time and inlined into prompt
 ```
 
-变量替换：`$ARGS` / `$1 $2 …`（用户参数）、`${CLAUDE_SKILL_DIR}`（skill 所在目录）、`${CLAUDE_SESSION_ID}`（当前 session）。内联 shell MCP skill 禁用。
+Variable substitution: `$ARGS` / `$1 $2 …` (user args), `${CLAUDE_SKILL_DIR}` (skill's directory), `${CLAUDE_SESSION_ID}` (current session). Inline shell disabled for MCP skills.
 
-### 执行模式
+### Execution Modes
 
 ```
-用户输入 /simplify
+User types /simplify
   ↓
-processSlashCommand() 找到 Command（type: 'prompt'）
+processSlashCommand() finds Command (type: 'prompt')
   ↓
-  ├─ 分支1 context: 'inline'（默认）
+  ├─ Branch 1: context: 'inline' (default)
   │    ↓
   │   getPromptForCommand(args) → ContentBlockParam[]
   │    ↓
-  │   插入 messages（标题 + 正文 + 权限包）
+  │   Insert into messages (title + body + permission package)
   │    ↓
-  │   shouldQuery: true → 进入正常 queryLoop
+  │   shouldQuery: true → enter normal queryLoop
   │
-  └─ 分支2 context: 'fork' 在注册skill时就配置好用fork或者前端显式调用
+  └─ Branch 2: context: 'fork' — configured at skill registration or explicit frontend call
        ↓
-      prepareForkedCommandContext() 准备subAgent 上下文
+      prepareForkedCommandContext() prepares subAgent context
        ↓
-      runAgent() → 独立 queryLoop（独立 context + token budget）
+      runAgent() → independent queryLoop (independent context + token budget)
        ↓
-      extractResultText() → 只取最后一条 AssistantMessage 文本
-      （中间所有 tool_use / tool_result / thinking 全丢）
+      extractResultText() → takes only the last AssistantMessage text
+      (all intermediate tool_use / tool_result / thinking is discarded)
        ↓
-      包进 <scheduled-task-result>
+      Wrapped in <scheduled-task-result>
        ↓
-      isMeta 消息重进主会话队列，主 LLM 下一轮可见
+      isMeta message re-enters main session queue; main LLM can see it next turn
 ```
 
 ---
 
-## Ch 11 — Compact：对话压缩
+## Ch 11 — Compact: Conversation Compression
 
-`state.messages` 随对话积累，发给 API 前经 `getMessagesAfterCompactBoundary()` 从最后一个 compact boundary 切片，控制实际 token 量。超限时触发压缩，把旧历史替换为摘要 + boundary marker，之后 LLM 只看到摘要和近期对话。
+`state.messages` accumulates as conversations grow; before sending to the API, `getMessagesAfterCompactBoundary()` slices from the last compact boundary to control actual token count. When the limit is exceeded, compression replaces old history with a summary + boundary marker, after which the LLM only sees the summary and recent conversation.
 
-### 四层压缩结构
+### Four-Layer Compression Structure
 
-**第1层 Microcompaction — 每轮 API 调用前静默运行，不生成摘要**
+**Layer 1: Microcompaction — runs silently before every API call, generates no summary**
 
-公开版：时间触发路径仍运行；ant-only 路径和 legacy 路径已移除。
+Public release: time-triggered path still runs; ant-only path and legacy path removed.
 
 ```
-时间触发（距上次 assistant 消息超阈值，cache 已冷）
-  └─ 把旧工具结果替换为占位符 [Old tool result content cleared]
-     保留最近 N 条不动，直接修改 messages 内容
+Time-triggered (gap since last assistant message exceeds threshold, cache is cold)
+  └─ Replace old tool results with placeholder [Old tool result content cleared]
+     Keep the most recent N entries untouched, directly modify messages content
 
-计数触发（ant-only cached 路径）
-  └─ 用 cache_edits API 从服务端删除旧工具结果
-     不修改本地 messages，只改服务端 cache，不失效 prompt cache
+Count-triggered (ant-only cached path)
+  └─ Use cache_edits API to delete old tool results server-side
+     Does not modify local messages, only changes server cache, doesn't invalidate prompt cache
 
-公开版：legacy path 已移除（源码注释明确），直接 return { messages }，什么都不做
+Public release: legacy path removed (explicitly noted in source comments),
+                directly return { messages }, nothing happens
 ```
 
-**第2-3层 Autocompact — token 超阈值时触发，生成摘要**
+**Layers 2-3: Autocompact — triggered when token count exceeds threshold, generates summary**
 
-触发阈值（以 200k 模型为例）：
+Trigger thresholds (assuming 200k model):
 
-水位线：
+Watermarks:
 ```
-  147k warningThreshold     ← 显示用量警告
-  167k autoCompactThreshold ← 触发 Autocompact
-  177k blockingLimit        ← 阻断新轮次，须手动 /compact
-```
-
-推导来源（均基于 effectiveContextWindow = 200k 总值 - 20k 回复预留 = 180k）：
-```
-  180k - 20k（WARNING_THRESHOLD_BUFFER_TOKENS） = 160k（Autocompact 关时）
-                                                  147k（Autocompact 开时，基准为 167k）
-  180k - 13k（AUTOCOMPACT_BUFFER_TOKENS）       = 167k
-  180k -  3k（MANUAL_COMPACT_BUFFER_TOKENS）    = 177k
+  147k warningThreshold     ← show usage warning
+  167k autoCompactThreshold ← trigger Autocompact
+  177k blockingLimit        ← block new turns, requires manual /compact
 ```
 
-> 为什么减 20k：200k context_window 是读写共用总额度（`input_tokens + max_tokens ≤ 200k`），摘要调用需预留 20k 给输出，故 input 上限收缩至 180k。
-
-正常流程：147k warningThreshold 触发警告 → 167k Autocompact 介入 → 连续失败 3 次熔断（`MAX_CONSECUTIVE_AUTOCOMPACT_FAILURES`）→ 之后跳过压缩直到撞 177k blockingLimit → 退出 loop，须手动 `/compact`。
-
-触发方式：自动（token 用量超阈值）或手动 `/compact`（可附自定义摘要指令）。
-
-压缩路径：
+Derivation (all based on effectiveContextWindow = 200k total - 20k reply reserve = 180k):
 ```
-├─ 先试 Session Memory Compaction
-│    └─ 直接读 Session Memory 文件组装摘要，不调 LLM，最快
-│       ❌ feature flag 默认 false，公开版跳过
-└─ Traditional Compaction（公开版实际走这里）
+  180k - 20k (WARNING_THRESHOLD_BUFFER_TOKENS) = 160k (when Autocompact off)
+                                                  147k (when Autocompact on, baseline is 167k)
+  180k - 13k (AUTOCOMPACT_BUFFER_TOKENS)       = 167k
+  180k -  3k (MANUAL_COMPACT_BUFFER_TOKENS)    = 177k
+```
+
+> Why subtract 20k: the 200k context_window is a shared read-write total (`input_tokens + max_tokens ≤ 200k`); summarization needs to reserve 20k for output, so the input ceiling shrinks to 180k.
+
+Normal flow: 147k warningThreshold triggers warning → 167k Autocompact kicks in → 3 consecutive failures trigger circuit breaker (`MAX_CONSECUTIVE_AUTOCOMPACT_FAILURES`) → compression skipped thereafter until hitting 177k blockingLimit → exit loop, requires manual `/compact`.
+
+Trigger methods: automatic (token count exceeds threshold) or manual `/compact` (custom summary instructions can be appended).
+
+Compression paths:
+```
+├─ First try Session Memory Compaction
+│    └─ Read Session Memory file directly to assemble summary, no LLM call, fastest
+│       ❌ feature flag defaults to false, public release skips
+└─ Traditional Compaction (what public release actually uses)
      ├─ ① PreCompact hooks
-     ├─ ② fork subAgent 调 LLM 生成摘要
-     │      └─ 摘要请求本身撞 prompt_too_long
-     │           → 丢最老 API round 重试，最多 3 次（MAX_PTL_RETRIES）
-     │              API round = 一次 LLM 调用的 [assistant回复 + tool_results]
-     ├─ ③ snapshot readFileState → clear()
-     │      readFileState：LRU Map（path → content/timestamp），FileReadTool 读文件后写入
-     │      compact 后历史变了，旧缓存失效故清空；先 snapshot 供后续恢复
-     ├─ ④ 并行准备 post-compact 附件
-     │      ├─ 最近读过的文件（≤5个）：从 snapshot 取路径重新读，防 LLM"失忆"
-     │      ├─ plan / plan mode 附件：恢复 /plan 状态
-     │      └─ deferred tools / MCP instructions：重新声明被压缩吃掉的工具列表
-     ├─ ⑤ 创建 boundaryMarker（SystemCompactBoundaryMessage）+ summaryMessages（UserMessage）
-     │      summaryMessages：isCompactSummary=true，isVisibleInTranscriptOnly=true（REPL 不显示）
-     │      内容："This session is being continued...\nSummary:\n[摘要]\n\ntranscript 路径"
-     ├─ ⑥ SessionStart hooks 重跑 / PostCompact hooks
-     └─ ⑦ 返回 CompactionResult
+     ├─ ② Fork subAgent, call LLM to generate summary
+     │      └─ Summary request itself hits prompt_too_long
+     │           → Drop oldest API round and retry, max 3 times (MAX_PTL_RETRIES)
+     │              API round = one LLM call's [assistant reply + tool_results]
+     ├─ ③ Snapshot readFileState → clear()
+     │      readFileState: LRU Map (path → content/timestamp), written by FileReadTool after reading
+     │      After compact, history changed so old cache is stale; snapshot first for later recovery
+     ├─ ④ Prepare post-compact attachments in parallel
+     │      ├─ Recently read files (≤5): re-read from snapshot paths to prevent LLM "amnesia"
+     │      ├─ plan / plan mode attachments: restore /plan state
+     │      └─ deferred tools / MCP instructions: re-declare tool lists eaten by compression
+     ├─ ⑤ Create boundaryMarker (SystemCompactBoundaryMessage) + summaryMessages (UserMessage)
+     │      summaryMessages: isCompactSummary=true, isVisibleInTranscriptOnly=true (hidden in REPL)
+     │      Content: "This session is being continued...\nSummary:\n[summary]\n\ntranscript path"
+     ├─ ⑥ Re-run SessionStart hooks / PostCompact hooks
+     └─ ⑦ Return CompactionResult
 ```
 
-**第4层 Reactive Compaction — API 真正返回 413 后触发**
+**Layer 4: Reactive Compaction — triggered after API actually returns 413**
 
 ```
-LLM 返回 prompt_too_long（HTTP 413）
-  ├─ 先尝试 context_collapse drain（❌ feature flag，公开版关）
+LLM returns prompt_too_long (HTTP 413)
+  ├─ First try context_collapse drain (❌ feature flag, off in public release)
   └─ tryReactiveCompact()
-       ├─ hasAttemptedReactiveCompact = false → 执行压缩 → 重试当前轮
+       ├─ hasAttemptedReactiveCompact = false → execute compression → retry current turn
        └─ hasAttemptedReactiveCompact = true  → return { reason: 'prompt_too_long' }
 
-只试 1 次
-❌ feature('REACTIVE_COMPACT') = false，公开版整层 stub
+Only tried once
+❌ feature('REACTIVE_COMPACT') = false, entire layer is a stub in public release
 ```
 
-### 压缩后结构
+### Post-Compression Structure
 
-`buildPostCompactMessages()` 把 **CompactionResult** 组装成新的 `state.messages`：
-
-```
-[boundaryMarker]     type='system'，getMessagesAfterCompactBoundary 的切片锚点
-[summaryMessages]    type='user'，LLM 摘要
-[messagesToKeep]     近期保留原始消息（Session Memory 路径才有）
-[attachments]        文件内容 / plan / tools 声明
-[hookResults]        SessionStart hooks 重跑的结果
-```
-
-下一轮 `normalizeMessagesForAPI` 过滤后，**LLM 实际收到**：
+`buildPostCompactMessages()` assembles the new `state.messages` from **CompactionResult**:
 
 ```
-{ role: 'user', content: 'This session is being continued...\nSummary:\n[摘要]' }
-{ role: 'user', content: [...文件内容...] }
+[boundaryMarker]     type='system', slice anchor for getMessagesAfterCompactBoundary
+[summaryMessages]    type='user', LLM summary
+[messagesToKeep]     Recently preserved original messages (only in Session Memory path)
+[attachments]        File contents / plan / tool declarations
+[hookResults]        Results from re-running SessionStart hooks
+```
+
+After `normalizeMessagesForAPI` filtering in the next turn, **what LLM actually receives**:
+
+```
+{ role: 'user', content: 'This session is being continued...\nSummary:\n[summary]' }
+{ role: 'user', content: [...file contents...] }
 { role: 'user', content: [...tools delta...] }
-... messagesToKeep 里的原始 user/assistant 消息 ...
-{ role: 'user', content: '新的用户输入' }
+... original user/assistant messages from messagesToKeep ...
+{ role: 'user', content: 'new user input' }
 ```
 
-boundary marker（type='system'）被过滤掉，LLM 完全看不到，只感知到对话从一条摘要 user 消息开始。
+The boundary marker (type='system') is filtered out; the LLM sees nothing of it and only perceives the conversation as starting from a summary user message.
 
-**完整对话历史**同时实时 append 到磁盘 transcript 文件（`~/.claude/projects/<项目>/<sessionId>.jsonl`），compact 不删除它。summaryMessage 里注明了路径，LLM 需要时可主动读取找回压缩前细节。
+**Full conversation history** is simultaneously appended to a disk transcript file in real time (`~/.claude/projects/<project>/<sessionId>.jsonl`); compaction does not delete it. The path is noted in summaryMessage; the LLM can actively read it to recover pre-compression details when needed.
 
 ```
-state.messages    内存，compact 后替换为摘要
-transcript.jsonl  磁盘，只 append，压缩不影响
+state.messages    In-memory; replaced with summary after compact
+transcript.jsonl  On-disk; append-only, unaffected by compression
 ```
 
 ---
 
-## Ch 12 — 记忆系统
+## Ch 12 — Memory System
 
-不管怎么样，记忆系统想做到的永远是跨Session的上下文保存。
+Whatever form it takes, the memory system's goal is always cross-session context preservation.
 
-三种记忆共同点：用文件存储，靠 prompt 注入读取。写的触发方式各不同——Auto Memory 和 Agent Memory 靠 LLM 自主决定，Session Memory 靠框架 PostSampling hook 自动提取；读的筛选由 Sonnet 做语义匹配，框架负责注入。
+Common ground for all three memory types: file-based storage, read via prompt injection. Write triggers differ — Auto Memory and Agent Memory rely on the LLM's autonomous decision; Session Memory relies on an automatic PostSampling hook extraction by the framework. Read filtering is done by Sonnet via semantic matching; the framework handles injection.
 
-### 三种记忆对比
+### Comparison of Three Memory Types
 
 | | Auto Memory | Session Memory | Agent Memory |
 |---|---|---|---|
-| 作用域 | 一个 git repo | 一次会话 | user / project / local |
-| 存储 | `~/.claude/projects/<repo>/memory/` | `~/.claude/session-memory/<sessionId>.md` | user: `~/.claude/agent-memory/<type>/` project: `.claude/agent-memory/<type>/` local: `.claude/agent-memory-local/<type>/` |
-| 记什么 | 关于用户和项目的知识（偏好、约定、外部系统） | 当前会话关键进展（纯笔记，无 frontmatter） | 该类型 Agent 执行任务中积累的专属经验 |
-| 写 | LLM 自主用 Write 工具 | PostSampling hook 自动 fork subAgent 提取 | subAgent 自主用 Write 工具 |
-| 读 | 每轮 Sonnet 筛选注入（≤5 个） | Compact 时 Session Memory Compaction 路径读取 | Agent spawn 时一次性注入系统 prompt |
-| 公开版 | ✅ | ❌ | ✅ |
+| Scope | One git repo | One session | user / project / local |
+| Storage | `~/.claude/projects/<repo>/memory/` | `~/.claude/session-memory/<sessionId>.md` | user: `~/.claude/agent-memory/<type>/` project: `.claude/agent-memory/<type>/` local: `.claude/agent-memory-local/<type>/` |
+| What is stored | Knowledge about user and project (preferences, conventions, external systems) | Key progress of current session (pure notes, no frontmatter) | Expertise accumulated by this Agent type during task execution |
+| Write | LLM autonomously uses Write tool | PostSampling hook auto-forks subAgent to extract | subAgent autonomously uses Write tool |
+| Read | Sonnet filters and injects each turn (≤5 files) | Read during Compact via Session Memory Compaction path | Injected once into system prompt at Agent spawn |
+| Public release | ✅ | ❌ | ✅ |
 
-Auto Memory 和 Agent Memory 用同一套文件格式（frontmatter + 正文），共用 `buildMemoryLines` prompt 模板；内容视角不同——前者记"关于用户/项目的知识"，后者记"这类 Agent 执行任务时学到的东西"。
+Auto Memory and Agent Memory use the same file format (frontmatter + body), shared `buildMemoryLines` prompt template; different perspectives — former records "knowledge about user/project", latter records "things this Agent type learned while executing tasks".
 
-### 触发流程
+### Trigger Flow
 
-**① 会话启动（一次性）**
-
-```
-CLAUDE.md 文件加载 → getUserContext()
-  Managed → User → Project/Local（从根到 CWD）→ AutoMem(MEMORY.md)
-  └─ 注入 userContext，以第一条 user 消息固定在对话头部，全程不变
-
-Agent Memory Snapshot 检查（仅 user scope agent，loadAgentsDir.ts）
-  ├─ action: 'none'          → 跳过
-  ├─ action: 'initialize'    → 从 snapshot 覆盖复制初始化
-  └─ action: 'prompt-update' → 仅提示，不自动覆盖
-```
-
-**② 每次用户输入（每轮开始）**
+**① Session startup (one-time)**
 
 ```
-startRelevantMemoryPrefetch() 异步发起（不阻塞）
-  └─ Sonnet 扫 memory 目录所有文件的 filename + description
-     选 ≤5 个相关文件；已展示过的排除；单词输入跳过
-     结果挂在 pendingMemoryPrefetch 等待消费
+CLAUDE.md files loaded → getUserContext()
+  Managed → User → Project/Local (root to CWD) → AutoMem(MEMORY.md)
+  └─ Inject into userContext, fixed at conversation head with first user message, permanent
 
-MEMORY.md 索引已在 userContext，无需额外处理
+Agent Memory Snapshot check (only for user-scope agents, loadAgentsDir.ts)
+  ├─ action: 'none'          → skip
+  ├─ action: 'initialize'    → overwrite-copy from snapshot to initialize
+  └─ action: 'prompt-update' → prompt only, no auto-overwrite
 ```
 
-**③ 工具执行循环中（每轮内部）**
+**② Each user input (start of each turn)**
 
 ```
-pendingMemoryPrefetch settled？
-  ├─ 是 → filterDuplicateMemoryAttachments（过滤 readFileState 中已读文件）
-  │        → 注入为 attachment 消息，LLM 下一个 iteration 可见
-  └─ 否 → 跳过
+startRelevantMemoryPrefetch() launched async (non-blocking)
+  └─ Sonnet scans filename + description of all files in memory directory
+     Selects ≤5 relevant files; excludes already-shown ones; skips single-word inputs
+     Result stored in pendingMemoryPrefetch awaiting consumption
 
-Auto Memory 写（LLM 自主）
-  └─ Write 工具 → ~/.claude/projects/<repo>/memory/<topic>.md
-     同步在 MEMORY.md 加一行索引（两步缺一不可）
+MEMORY.md index already in userContext, no extra processing needed
 ```
 
-**④ 每次 LLM 响应后（PostSampling hook）**
+**③ During tool execution loop (inside each turn)**
 
 ```
-extractSessionMemory()（❌ 公开版 feature flag 关）
-  shouldExtractMemory() 判断（同时满足 token 增量阈值，再看下面任一）：
-    ├─ 工具调用数 >= 阈值           → 触发
-    └─ 上一轮无工具调用（自然断点） → 触发
+Has pendingMemoryPrefetch settled?
+  ├─ Yes → filterDuplicateMemoryAttachments (filter files already in readFileState)
+  │        → inject as attachment message, visible to LLM next iteration
+  └─ No → skip
 
-  触发 → fork subAgent 读 session 文件 → 提取关键信息 → 写回
+Auto Memory write (LLM autonomous)
+  └─ Write tool → ~/.claude/projects/<repo>/memory/<topic>.md
+     Synchronously add one index line to MEMORY.md (both steps required)
 ```
 
-**⑤ subAgent spawn 时**
+**④ After each LLM response (PostSampling hook)**
 
 ```
-loadAgentMemoryPrompt(agentType, scope)（同步，在 getSystemPrompt 回调里）
-  └─ 读 <agentMemoryDir>/MEMORY.md + 目录内所有文件
-     注入系统 prompt，spawn 后固定不变
+extractSessionMemory() (❌ feature flag off in public release)
+  shouldExtractMemory() check (both token delta threshold met AND one of the following):
+    ├─ Tool call count >= threshold           → trigger
+    └─ No tool calls in previous turn (natural breakpoint) → trigger
 
-Agent Memory 写（subAgent 自主，同 Auto Memory 写法）
+  Trigger → fork subAgent reads session file → extract key info → write back
 ```
 
-### 四类文件格式
-
-Auto Memory 和 Agent Memory 均使用相同格式。两步保存：① 写 `.md` 文件 ② 在 `MEMORY.md` 加索引；MEMORY.md 超 200 行截断，每条约 150 字符。
+**⑤ At subAgent spawn**
 
 ```
-# MEMORY.md（索引，始终加载）
-- [用户背景](user_background.md) — 后端出身，React 新手
-- [回复风格](feedback_response.md) — 不加末尾总结
-- [合并冻结](project_freeze.md) — 冻结至 2026-04-10
-- [Bug 追踪](reference_bugs.md) — Linear INGEST 项目
+loadAgentMemoryPrompt(agentType, scope) (synchronous, in getSystemPrompt callback)
+  └─ Read <agentMemoryDir>/MEMORY.md + all files in directory
+     Inject into system prompt; fixed after spawn
+
+Agent Memory write (subAgent autonomous, same as Auto Memory write)
+```
+
+### Four File Formats
+
+Auto Memory and Agent Memory use the same format. Two-step save: ① write `.md` file ② add index line to `MEMORY.md`; MEMORY.md truncated after 200 lines, ~150 chars per entry.
+
+```
+# MEMORY.md (index, always loaded)
+- [User background](user_background.md) — backend dev, new to React
+- [Reply style](feedback_response.md) — no trailing summary
+- [Merge freeze](project_freeze.md) — frozen until 2026-04-10
+- [Bug tracking](reference_bugs.md) — Linear INGEST project
 
 # user_background.md
 ---
-name: 用户技术背景
-description: 用户后端出身，React 新手
+name: User technical background
+description: User has backend background, new to React
 type: user
 ---
-深度 Go 经验，首次接触 React。解释前端概念时用后端类比。
+Deep Go expertise, first time touching React. Frame frontend concepts using backend analogies.
 
 # feedback_response.md
 ---
-name: 回复风格
-description: 不在回复末尾加总结
+name: Reply style
+description: No trailing summary at end of replies
 type: feedback
 ---
-不加总结。Why: 用户说"我能看懂 diff"。How to apply: 任何回复均不加总结段落。
+No summary. Why: user said "I can read the diff". How to apply: no summary paragraph in any reply.
 
 # project_freeze.md
 ---
-name: 合并冻结
-description: 冻结非关键合并至 2026-04-10
+name: Merge freeze
+description: Freeze non-critical merges until 2026-04-10
 type: project
 ---
-冻结至 2026-04-10。Why: 移动端切 release 分支。How to apply: 建议合并 PR 时先确认是否关键。
+Frozen until 2026-04-10. Why: mobile team cutting release branch. How to apply: confirm whether PR is critical before suggesting merge.
 
 # reference_bugs.md
 ---
-name: Bug 追踪位置
-description: pipeline bug 在 Linear INGEST 项目追踪
+name: Bug tracking location
+description: Pipeline bugs tracked in Linear INGEST project
 type: reference
 ---
-Linear 项目 "INGEST" 追踪所有 pipeline bug。
+Linear project "INGEST" tracks all pipeline bugs.
 ```
 
-使用前验证：memory 里提到的文件/函数可能已不存在，先 grep/check 再引用。
+Before use: files/functions mentioned in memory may no longer exist — grep/check before referencing.
 
-### Snapshot 机制
+### Snapshot Mechanism
 
-团队协作用途：将预置的 Agent 记忆提交到 git，新成员 clone 后 spawn 该类 Agent 时自动初始化，无需手动配置。
+For team collaboration: commit pre-populated Agent memory to git; new members who clone the repo will have it auto-initialized when spawning that type of Agent, no manual configuration needed.
 
 ```
-# 团队在 git 里提交预置记忆
-.claude/agent-memory-snapshots/<agentType>/snapshot.json  ← 版本戳
-.claude/agent-memory-snapshots/<agentType>/*.md           ← 预置记忆文件
+# Team commits pre-populated memory in git
+.claude/agent-memory-snapshots/<agentType>/snapshot.json  ← version stamp
+.claude/agent-memory-snapshots/<agentType>/*.md           ← pre-populated memory files
 
-# Agent spawn 时 checkAgentMemorySnapshot()
-  ├─ action: 'none'          本地已是最新，跳过
-  ├─ action: 'initialize'    本地无记忆 + snapshot 存在 → 覆盖复制到本地
-  └─ action: 'prompt-update' snapshot 比本地新 → 仅提示，不自动覆盖
+# At Agent spawn: checkAgentMemorySnapshot()
+  ├─ action: 'none'          Local is up-to-date, skip
+  ├─ action: 'initialize'    No local memory + snapshot exists → overwrite-copy to local
+  └─ action: 'prompt-update' Snapshot is newer than local → prompt only, no auto-overwrite
 
-# 本地同步标记（不提交 git）
+# Local sync marker (not committed to git)
 .snapshot-synced.json  →  { "syncedFrom": "2026-04-01T10:00:00Z" }
 ```
 
-`replaceFromSnapshot` 是覆盖不是合并——先删光本地所有 `.md` 再复制，所以 `prompt-update` 不自动执行，避免覆盖成员自己积累的记忆。
+`replaceFromSnapshot` overwrites rather than merges — deletes all local `.md` files first, then copies. That's why `prompt-update` doesn't auto-execute: to avoid overwriting the team member's own accumulated memory.
 
 ---
 
-## Ch 13 — 上下文管理
+## Ch 13 — Context Management
 
-每次调用 LLM，Claude Code 把上下文分成三个区域组装进请求——system 字段、首条特殊消息、对话历史——不同类型的上下文注入位置不同。
+On each LLM call, Claude Code assembles context into three regions in the request — the system field, a special first message, and conversation history. Different context types are injected at different positions.
 
-### 完整请求结构
+### Full Request Structure
 
 ```
 ── API Request ──────────────────────────────────
 
   [system]
-  ① attribution header       版本指纹，x-anthropic-billing-header 开头
-  ② CLI sysprompt prefix     身份声明，三选一：
-                               交互模式            → "You are Claude Code…"
-                               非交互 + 有外部 SP  → "…running within Agent SDK"
-                               非交互 + 无外部 SP  → "You are a Claude agent…"
-  ③ ...systemPrompt          调用方传入的主体（已含 systemContext）
-  ④ ADVISOR_INSTRUCTIONS     按需追加（advisor 模式）
-  ⑤ CHROME_INSTRUCTIONS      按需追加（tool search + Chrome 工具）
+  ① attribution header       Version fingerprint, prefixed x-anthropic-billing-header
+  ② CLI sysprompt prefix     Identity declaration, one of three:
+                               Interactive mode        → "You are Claude Code…"
+                               Non-interactive + ext SP → "…running within Agent SDK"
+                               Non-interactive + no SP  → "You are a Claude agent…"
+  ③ ...systemPrompt          Caller-provided body (already contains systemContext)
+  ④ ADVISOR_INSTRUCTIONS     Appended as needed (advisor mode)
+  ⑤ CHROME_INSTRUCTIONS      Appended as needed (tool search + Chrome tools)
 
-  [messages[0]]  仅含特殊消息，prependUserContext() 注入
-  ⑥ userContext，<system-reminder> 包裹
-     ├─ claudeMd    所有层级 CLAUDE.md 拼合
-     └─ currentDate 今天的日期
+  [messages[0]]  Special messages only, injected by prependUserContext()
+  ⑥ userContext, wrapped in <system-reminder>
+     ├─ claudeMd    All CLAUDE.md levels concatenated
+     └─ currentDate Today's date
 
-  [messages[1..N]]  对话历史 （1 = 最新一条）
-  ⑦ 历史消息（user/assistant 轮次）
-  ⑧ 工具结果（tool_result block）
-  ⑨ deferred tools 列表（可选，tool search 模式）
+  [messages[1..N]]  Conversation history (1 = most recent)
+  ⑦ History messages (user/assistant turns)
+  ⑧ Tool results (tool_result blocks)
+  ⑨ deferred tools list (optional, tool search mode)
 
 ─────────────────────────────────────────────────
 
-上面提到的systemContext 和 userContext：
+systemContext and userContext:
 
-systemContext → appendSystemContext() → system 字段末尾
-  └─ gitStatus   当前分支、主分支、git user、文件状态、最近5条 commit（会话开始快照，全程不变）
+systemContext → appendSystemContext() → appended to end of system field
+  └─ gitStatus   Current branch, main branch, git user, file status, last 5 commits
+                 (snapshot at session start, unchanged for entire session)
 
 userContext → prependUserContext() → messages[0] <system-reminder>
-  ├─ claudeMd    所有层级 CLAUDE.md 拼合
+  ├─ claudeMd    All CLAUDE.md levels concatenated
   └─ currentDate "Today's date is 2026-04-05."
 ```
 
-### CLAUDE.md 加载机制
+### CLAUDE.md Loading Mechanism
 
-`getMemoryFiles()` 按优先级从低到高依次加载，越靠后加载的文件 LLM 越关注：
+`getMemoryFiles()` loads in order from low to high priority; files loaded later receive more LLM attention:
 
 ```
-① Managed   /etc/claude-code/CLAUDE.md + .claude/rules/*.md   企业统一策略
-② User      ~/.claude/CLAUDE.md + ~/.claude/rules/*.md         用户全局配置
-③ Project   CLAUDE.md / .claude/CLAUDE.md + .claude/rules/*.md 项目规范，检入 git
-④ Local     CLAUDE.local.md                                     个人项目配置，不检入 git
+① Managed   /etc/claude-code/CLAUDE.md + .claude/rules/*.md   Enterprise-wide policy
+② User      ~/.claude/CLAUDE.md + ~/.claude/rules/*.md         User global config
+③ Project   CLAUDE.md / .claude/CLAUDE.md + .claude/rules/*.md Project conventions, committed to git
+④ Local     CLAUDE.local.md                                     Personal project config, not committed
 
-Project / Local 从 git root 向 CWD 逐层发现，CWD 更近的优先级更高
+Project / Local discovered from git root toward CWD layer by layer; closer to CWD = higher priority
 ```
 
-> 这里的 User / Project / Local 和 Ch 12 Agent Memory 的 scope 是同一套作用域模型：User 全局、Project 团队共享、Local 个人私有。
+> The User / Project / Local here and Ch 12 Agent Memory's scope use the same scope model: User global, Project team-shared, Local personal private.
 >
-> **区别**是 CLAUDE.md 是开发者预先写好的静态指令，框架没有任何机制引导 LLM 自动写入（对比 Auto Memory 有完整的自动写入路径）。
+> **The difference**: CLAUDE.md is pre-written static instructions; the framework has no mechanism to guide the LLM to automatically write to it (vs. Auto Memory which has a complete automatic write path).
 
-**`@include` 指令**：文件内用 `@path` 引用其他文件，被引用文件插入到引用文件之前。代码块内无效，循环引用有保护，支持相对/绝对/`~/` 路径。
+**`@include` directive**: use `@path` in a file to reference another file; the referenced file is inserted before the referencing file. Ineffective inside code blocks, circular reference protection, supports relative/absolute/`~/` paths.
 
-`getClaudeMds()` 把所有文件拼合，格式为 `Contents of <path> (<类型描述>):\n\n<内容>`，整体注入 `userContext.claudeMd`。
+`getClaudeMds()` concatenates all files in format `Contents of <path> (<type description>):\n\n<content>`, injected as a whole into `userContext.claudeMd`.
 
-### 工具权限上下文
+### Tool Permission Context
 
-`ToolPermissionContext` 挂在 `AppState` 上，把所有来源的权限配置汇总成一个快照，工具调用前统一查这里。
+`ToolPermissionContext` hangs on `AppState`, consolidating permission configurations from all sources into a single snapshot; queried uniformly before each tool call.
 
 ```
 ToolPermissionContext
-  ├─ mode              全局权限模式
-  │    ├─ default          敏感操作弹窗询问
-  │    ├─ acceptEdits       自动接受文件编辑
-  │    ├─ bypassPermissions 跳过所有检查（--dangerously-skip-permissions）
-  │    ├─ dontAsk           自动允许，不弹窗
-  │    ├─ plan              只读，/plan 命令进入，退出时从 prePlanMode 恢复
-  │    └─ bubble            subAgent 向上冒泡权限请求
+  ├─ mode              Global permission mode
+  │    ├─ default          Prompt for sensitive operations
+  │    ├─ acceptEdits       Auto-accept file edits
+  │    ├─ bypassPermissions Skip all checks (--dangerously-skip-permissions)
+  │    ├─ dontAsk           Auto-allow, no prompts
+  │    ├─ plan              Read-only; enter via /plan, restored from prePlanMode on exit
+  │    └─ bubble            subAgent bubbles permission requests up
   │
-  ├─ alwaysAllowRules   "永远允许"规则集，按来源分桶存储
-  ├─ alwaysDenyRules    "永远拒绝"规则集，同结构
-  ├─ alwaysAskRules     "强制询问"规则集，同结构
+  ├─ alwaysAllowRules   "Always allow" rule set, stored in buckets by source
+  ├─ alwaysDenyRules    "Always deny" rule set, same structure
+  ├─ alwaysAskRules     "Always ask" rule set, same structure
   │
-  │    结构：{ [source]: string[] }，例：
+  │    Structure: { [source]: string[] }, e.g.:
   │    alwaysAllowRules = {
-  │      session:         ["Bash(git *)"],   ← 对话中点"永远允许"
+  │      session:         ["Bash(git *)"],   ← clicked "always allow" in conversation
   │      projectSettings: ["Write(src/*)"],  ← .claude/settings.json
   │    }
   │    source: userSettings / projectSettings / localSettings /
   │            policySettings / flagSettings / cliArg / command / session
   │
-  ├─ additionalWorkingDirectories  允许操作的额外目录
-  └─ shouldAvoidPermissionPrompts  true 时自动拒绝弹窗（后台 Agent 用）
+  ├─ additionalWorkingDirectories  Extra directories allowed for operations
+  └─ shouldAvoidPermissionPrompts  When true, auto-deny prompts (for background Agents)
 ```
 
-对话中点「永远允许」→ 往 `alwaysAllowRules.session` 追加；`/plan` 进入只读模式，原 mode 存入 `prePlanMode` 退出时恢复。
+Clicking "always allow" in conversation → appends to `alwaysAllowRules.session`; `/plan` enters read-only mode, original mode stored in `prePlanMode` for restoration on exit.
 
-### subAgent 的上下文裁剪与隔离
+### subAgent Context Trimming and Isolation
 
-AgentTool spawn subAgent 时，对上下文做一系列裁剪和隔离：
+When AgentTool spawns a subAgent, a series of trimming and isolation operations are applied to the context:
 
 ```
-父 Agent 上下文
+Parent Agent context
 ↓
-① userContext 处理
-   ├─ 只读标志位omitClaudeMd=true 的 Agent（当前只有 Explore / Plan）
-   │    └─ 去掉 claudeMd，省 ~5-15 Gtok/周（34M+ 次 spawn）
-   └─ 其他 Agent → 完整传递
+① userContext processing
+   ├─ Agent with omitClaudeMd=true (currently only Explore / Plan)
+   │    └─ Drop claudeMd, saves ~5-15 Gtok/week (34M+ spawns)
+   └─ Other Agents → pass in full
 
-② systemContext 处理
-   ├─ Explore / Plan 类型的 Agent
-   │    └─ 去掉 gitStatus（过期快照，需要时自己跑 git status）
-   └─ 其他 Agent → 完整传递
+② systemContext processing
+   ├─ Explore / Plan type Agents
+   │    └─ Drop gitStatus (stale snapshot; run git status when needed)
+   └─ Other Agents → pass in full
 
-③ 权限模式隔离
-   ├─ Agent 定义了专属权限模式？
-   │    ├─ 父级是 bypassPermissions / acceptEdits → 父级优先，不覆盖
-   │    └─ 其他 → 用 Agent 定义的模式覆盖
-   └─ 后台异步 Agent → 自动禁止弹权限窗（无 UI）
-      后台异步但可弹窗 → 等自动检查完再弹（避免无谓打扰用户）
+③ Permission mode isolation
+   ├─ Agent defines its own permission mode?
+   │    ├─ Parent is bypassPermissions / acceptEdits → parent takes priority, not overridden
+   │    └─ Otherwise → override with Agent-defined mode
+   └─ Background async Agent → automatically disable permission prompts (no UI)
+      Background async but can prompt → wait for auto-check before prompting (avoid unnecessary interruption)
 
-④ allowedTools 范围限制（有传入时）
-   └─ 清掉父 Agent 会话级规则，换成传入的工具白名单
-      保留 cliArg 规则（SDK 显式授权，应对所有subAgent 生效）
+④ allowedTools scope restriction (when provided)
+   └─ Clear parent Agent session-level rules, replace with provided tool whitelist
+      Preserve cliArg rules (explicitly authorized by SDK; should apply to all subAgents)
 
 ⑤ AbortController
-   ├─ 同步 Agent → 共享父 AbortController（父取消子也取消）
-   └─ 异步 Agent → 独立 AbortController（独立运行）
+   ├─ Synchronous Agent → share parent AbortController (parent cancel → child cancels)
+   └─ Async Agent → independent AbortController (runs independently)
 ```
 
 ---
 
-## Ch 14 — Hooks 扩展
+## Ch 14 — Hooks Extension
 
-**Hook 是什么**：在约定时机启动子进程，主流程把上下文序列化成 JSON 传入，读取子进程输出决定是否继续——本质是"可执行文件 + stdin/stdout 协议"的旁路回调机制。CC 扩展了一种 **prompt hook**：触发时机相同，但执行体换成自然语言条件，`$ARGUMENTS` 替换为工具调用 JSON 后整体作为 UserMessage 发给 Haiku，返回 `{ok: true/false}` 决定放行或阻断。
+**What is a Hook**: launch a subprocess at agreed-upon times; the main flow serializes context to JSON and passes it in, then reads subprocess output to decide whether to continue — fundamentally a "executable + stdin/stdout protocol" side-channel callback mechanism. CC extends one type: the **prompt hook** — same trigger timing, but the executor is replaced with a natural-language condition; `$ARGUMENTS` is replaced with the tool call JSON and sent as a UserMessage to Haiku, which returns `{ok: true/false}` to allow or block.
 
-**来源**：settings.json（用户配置）/ Agent·Skill frontmatter（subAgent 启动时注册）/ FunctionHook（CC 内部 TS 回调，不走 shell，session 级临时）
+**Sources**: settings.json (user config) / Agent·Skill frontmatter (registered at subAgent startup) / FunctionHook (CC internal TS callback, no shell, session-scoped temporary)
 
-**执行器**：command（子进程）/ prompt（Haiku）/ agent（subAgent）/ http（外部服务）
+**Executors**: command (subprocess) / prompt (Haiku) / agent (subAgent) / http (external service)
 
-**事件 × 返回值**：
+**Events × Return values**:
 
-事件挂在工具调用前后（PreToolUse / PostToolUse / PostToolUseFailure）、会话生命周期（SessionStart / Stop）、subAgent 生命周期（SubagentStart / SubagentStop）、权限（PermissionRequest / PermissionDenied）、文件变更、MCP 交互等节点。
+Events are attached to before/after tool calls (PreToolUse / PostToolUse / PostToolUseFailure), session lifecycle (SessionStart / Stop), subAgent lifecycle (SubagentStart / SubagentStop), permissions (PermissionRequest / PermissionDenied), file changes, MCP interactions, and other nodes.
 
-返回 JSON 控制主流程：`{decision:"block"}` 阻断工具 / `{continue:false}` 终止 Agent / `{async:true}` 不阻塞后台跑 / hookSpecificOutput 可修改入参或 MCP 输出。**`approve` 不能绕过 settings.json deny 规则。**
+Return JSON controls main flow: `{decision:"block"}` blocks the tool / `{continue:false}` terminates the Agent / `{async:true}` runs in background without blocking / hookSpecificOutput can modify input params or MCP output. **`approve` cannot bypass settings.json deny rules.**
 
-**与MAS 交叉部分**：subAgent 的 `Stop` frontmatter hook 自动转为 `SubagentStop`，可在subAgent 结束后做验证。
+**MAS intersection**: a subAgent's `Stop` frontmatter hook is automatically converted to `SubagentStop`, enabling validation after the subAgent ends.
 
 ---
 
-## Ch 15 — 沙盒与权限系统
+## Ch 15 — Sandbox & Permission System
 
-### Agent 为什么比普通程序更需要沙盒
+### Why Agents Need Sandboxing More Than Regular Programs
 
-普通程序攻击面固定可静态分析；Agent 多了一条链路：**提示注入 → LLM 行为改变 → 工具产生真实副作用**。读一个恶意文件就能触发 `rm -rf`，这在普通程序里不存在。
+Regular programs have a fixed, statically-analyzable attack surface; Agents add a new vector: **prompt injection → LLM behavior changes → tools produce real side effects**. Reading a malicious file can trigger `rm -rf` — something that doesn't exist in regular programs.
 
-三个根源：LLM 输出不可预测 / 工具有真实副作用 / 任意外部内容都能变成"指令"。
+Three root causes: LLM output is unpredictable / tools have real side effects / any external content can become "instructions".
 
-权限系统可被说服绕过，沙盒是不可绕过的 OS 级硬边界。
+The permission system can be socially engineered around; the sandbox is an OS-level hard boundary that cannot be bypassed.
 
-### 沙盒的两个核心维度与安全兜底
+### Two Core Dimensions of Sandboxing and Safety Backstops
 
-Agent 能造成破坏的只有两条路：写坏文件 或 发出网络请求。
+There are only two ways an Agent can cause damage: write bad files or make network requests.
 
-**文件系统**：进程启动时重新挂载，`allowWrite` / `denyWrite` / `denyRead` / `allowRead` 四向控制，deny 永远优先。
+**File system**: remounted at process startup; four-directional control `allowWrite` / `denyWrite` / `denyRead` / `allowRead`; deny always takes priority.
 
-**网络**：默认拒绝所有出站，`allowedDomains` + `WebFetch(domain:x)` 权限规则合并成白名单。
+**Network**: all outbound traffic denied by default; `allowedDomains` + `WebFetch(domain:x)` permission rules merged into a whitelist.
 
-CC 只做规则收集，实际执行由 `@anthropic-ai/sandbox-runtime` 负责。
+CC only does rule collection; actual enforcement is handled by `@anthropic-ai/sandbox-runtime`.
 
-**安全兜底：**
+**Safety backstops:**
 
-- **硬编码 denyWrite**：settings.json / `.claude/skills/` / bare git repo 特征文件写死只读，防止 Agent 改权限配置或植入恶意 skill
-- **命令后清理**：`core.fsmonitor` 是 git 的合法 hook，git 运行时自动执行并继承 CC 权限，可被提示注入利用。对策：启动时记录 cwd 中不存在的特征文件，沙盒命令结束后立刻删除新增的，在 unsandboxed git 运行前关掉时间窗口
-- **failIfUnavailable**：沙盒启不来默认静默降级——安全系统失败要吵闹不能静默
-- **autoAllowBashIfSandboxed**：沙盒启用时跳过 Bash 权限弹窗，OS 已在执行，再弹窗是多余摩擦
+- **Hardcoded denyWrite**: settings.json / `.claude/skills/` / bare git repo feature files are hardcoded as read-only — prevents Agent from modifying permission configs or planting malicious skills
+- **Post-command cleanup**: `core.fsmonitor` is a legitimate git hook that auto-executes with CC's permissions when git runs — exploitable via prompt injection. Counter-measure: record feature files not in cwd at startup; immediately delete newly added ones after sandboxed commands finish; window closed before unsandboxed git runs
+- **failIfUnavailable**: sandbox failure defaults to silent degradation — a security system that fails should be loud, not silent
+- **autoAllowBashIfSandboxed**: when sandbox is enabled, skip Bash permission prompts; OS is already enforcing it, re-prompting is redundant friction
 
-### 权限系统 vs 沙盒：两层防御
+### Permission System vs. Sandbox: Two Defense Layers
 
-**沙盒的 OS 实现**：限制进程系统调用的内核机制。macOS 用 `sandbox-exec`，Linux 用 `bwrap + socat`，Windows 不支持。CC 底层交给闭源的 `@anthropic-ai/sandbox-runtime`，adapter 只做配置转换。
+**OS implementation of sandbox**: kernel mechanism restricting process syscalls. macOS uses `sandbox-exec`, Linux uses `bwrap + socat`, Windows unsupported. CC delegates to closed-source `@anthropic-ai/sandbox-runtime`; the adapter only does config conversion.
 
-**两层的本质区别**：权限系统是 CC 应用层软拦截（可被社会工程学绕过——LLM 说服用户在弹窗点允许）；沙盒是 OS 层硬拦截，启动后固化在内核，运行时无法修改。
+**Fundamental difference between the two layers**: the permission system is CC application-layer soft interception (can be socially engineered — LLM persuades user to click allow in the dialog); the sandbox is OS-layer hard interception, hardened in the kernel at startup, cannot be modified at runtime.
 
-**权限系统的执行形态**：工具调用触发时 CC 弹出 3 选 1 交互：`Yes`（放行一次）/ `Yes, during this session`（本 session 内全部放行）/ `No`（拒绝）。用户确认后产生一条 allow 规则，存入五个 destination 之一：
-
-```
-├─ session         → 纯内存，session 结束消失
-├─ localSettings   → 写入 .claude/settings.local.json（gitignored）
-├─ projectSettings → 写入项目 .claude/settings.json
-├─ userSettings    → 写入 ~/.claude/settings.json（全局）
-└─ cliArg          → 来自命令行参数，只读
-```
-
-**两层联动**：权限规则自动同步进沙盒——`Edit(/src/**)` → `allowWrite`，`WebFetch(domain:x)` → 网络白名单。一套规则，两层执行。
-
-**默认关闭**（`sandbox.enabled ?? false`）：开启需在 settings.json 加 `"sandbox": {"enabled": true}`，仅支持 macOS / Linux / WSL2。
-
-### 自建 MAS 沙盒的实现路径
-
-**CC 用的方案**：Linux/WSL2 用 bubblewrap（bwrap）+ socat，macOS 用 sandbox-exec，Windows 不支持。
-
-**MAS 特有的问题：沙盒粒度**
-
-单 Agent 沙盒粒度清晰（一个进程一个沙盒），MAS 里需要额外决定：
+**Permission system execution model**: when a tool call triggers, CC presents a 3-option interaction: `Yes` (allow once) / `Yes, during this session` (allow all in this session) / `No` (deny). After user confirmation, an allow rule is stored in one of five destinations:
 
 ```
-├─ 每个subAgent 独立沙盒
-│  优点：隔离彻底，一个 Agent 被攻击不影响其他
-│  缺点：Agent 间共享文件需要跨沙盒通信，复杂度高
+├─ session         → In-memory only, disappears when session ends
+├─ localSettings   → Write to .claude/settings.local.json (gitignored)
+├─ projectSettings → Write to project .claude/settings.json
+├─ userSettings    → Write to ~/.claude/settings.json (global)
+└─ cliArg          → From command-line args, read-only
+```
+
+**Two-layer linkage**: permission rules automatically sync into sandbox — `Edit(/src/**)` → `allowWrite`, `WebFetch(domain:x)` → network whitelist. One set of rules, two-layer enforcement.
+
+**Disabled by default** (`sandbox.enabled ?? false`): enable by adding `"sandbox": {"enabled": true}` to settings.json; only supported on macOS / Linux / WSL2.
+
+### Sandbox Implementation Path for Custom MAS
+
+**CC's approach**: Linux/WSL2 uses bubblewrap (bwrap) + socat; macOS uses sandbox-exec; Windows unsupported.
+
+**MAS-specific challenge: sandbox granularity**
+
+Single-Agent sandbox granularity is clear (one sandbox per process). In MAS, an additional decision is needed:
+
+```
+├─ Independent sandbox per subAgent
+│  Pros: complete isolation, one compromised Agent doesn't affect others
+│  Cons: cross-Agent file sharing requires cross-sandbox communication, high complexity
 │
-└─ 共享沙盒 + 应用层权限分层
-   优点：Agent 间通信简单
-   缺点：一个 Agent 逃逸可能影响整个沙盒
+└─ Shared sandbox + application-layer permission tiering
+   Pros: simple inter-Agent communication
+   Cons: one Agent escaping may affect the entire sandbox
 ```
 
-**CC 的选择**：共享沙盒。subAgent 运行在父 Agent 的沙盒内部（`enableWeakerNestedSandbox` 配置项印证嵌套沙盒存在），AgentTool 启动subAgent 是同进程内调用，不创建新沙盒实例。subAgent 的隔离靠应用层权限上下文，不是 OS 层。
+**CC's choice**: shared sandbox. subAgents run inside the parent Agent's sandbox (`enableWeakerNestedSandbox` config option confirms nested sandbox exists); AgentTool spawns subAgents via in-process calls, no new sandbox instance created. subAgent isolation relies on application-layer permission context, not OS layer.
 
 ---
 
-## Ch 16 — MAS 转向 Harness Engineering
+## Ch 16 — MAS toward Harness Engineering
 
-CC 用 `bun:bundle` 的 `feature()` 在构建时判断 flag，为 false 的代码直接从 bundle 里删掉。**对外发布版根本不含这些代码**，不是运行时 if/else。以下特性均默认关闭，仅内部版本可用。
+CC uses `bun:bundle`'s `feature()` at build time to check flags; code with `false` is physically removed from the bundle. **The public release simply doesn't contain this code** — it's not runtime if/else. All the following features are off by default and only available in internal builds.
 
-### Agent 分工的三个维度
+### Three Dimensions of Agent Division of Labor
 
-**协调模式（多 Agent 如何分工）**
+**Coordination mode (how multi-Agent works)**
 ```
-├─ 单 Agent 顺序执行   → 默认 REPL
-├─ 主从委托            → AgentTool 基础用法
-├─ Coordinator/Worker  → COORDINATOR_MODE（默认关闭）
-└─ 对等并行            → Swarm tmux（默认关闭）
-```
-
-**执行机制（Agent 怎么跑）**
-
-```
-├─ 同进程同步   → AgentTool 默认
-├─ 同进程异步   → AgentTool async 模式
-└─ 独立进程     → Swarm tmux
+├─ Single-Agent sequential   → Default REPL
+├─ Master-slave delegation   → AgentTool basic usage
+├─ Coordinator/Worker        → COORDINATOR_MODE (disabled by default)
+└─ Peer parallel             → Swarm tmux (disabled by default)
 ```
 
-**Agent 特化（角色是什么）**
+**Execution mechanism (how Agents run)**
+
 ```
-├─ 通用          → general-purpose
-├─ 探索专用      → explore（feature-gated）
-├─ 规划专用      → plan（feature-gated）
-├─ 验证专用      → verification（feature-gated）
-├─ 调度者        → Coordinator（COORDINATOR_MODE）
-├─ 执行者        → Worker（COORDINATOR_MODE）
-└─ 自定义        → .claude/agents/ 目录加载
+├─ In-process synchronous   → AgentTool default
+├─ In-process asynchronous  → AgentTool async mode
+└─ Independent processes    → Swarm tmux
 ```
 
-### Coordinator / Worker 详解
-
-**是什么**：把"思考调度"和"动手执行"拆给两个角色，防止同一 Agent 上下文被执行细节淹没。
-
-**能力边界是物理强制的，不靠 prompt 约定**：
-- Coordinator：无执行工具（无 Bash/Edit/Read），只有 AgentTool / SendMessageTool / TaskStopTool，物理上无法直接操作
-- Worker：无全局对话上下文，只收到一个自包含任务，无法影响整体方向
-
-**实现方式**：同一二进制，`CLAUDE_CODE_COORDINATOR_MODE=1` 切换角色，注入不同 system prompt + 工具集。
-
-**执行流程**：
+**Agent specialization (what is the role)**
 ```
-用户 → Coordinator 拆解任务，并行派 Worker
-Worker 异步执行，结果以 <task-notification> XML 注入为"用户消息"
-Coordinator 读取、自己综合（不能转包理解），决定 Continue 或 Spawn 新 Worker
-所有任务完成 → Coordinator 汇总告知用户
+├─ General-purpose          → general-purpose
+├─ Exploration-specialized  → explore (feature-gated)
+├─ Planning-specialized     → plan (feature-gated)
+├─ Verification-specialized → verification (feature-gated)
+├─ Scheduler                → Coordinator (COORDINATOR_MODE)
+├─ Executor                 → Worker (COORDINATOR_MODE)
+└─ Custom                   → loaded from .claude/agents/ directory
 ```
 
-**Continue vs Spawn**：本质是"Worker 的上下文值不值得复用"
+### Coordinator / Worker Deep Dive
+
+**What it is**: split "thinking/scheduling" and "hands-on execution" into two roles, preventing a single Agent's context from being overwhelmed by execution details.
+
+**Capability boundaries are physically enforced, not just prompt conventions**:
+- Coordinator: no execution tools (no Bash/Edit/Read), only AgentTool / SendMessageTool / TaskStopTool — physically cannot operate directly
+- Worker: no global conversation context, receives only a self-contained task, cannot influence overall direction
+
+**Implementation**: same binary; `CLAUDE_CODE_COORDINATOR_MODE=1` switches role, injecting different system prompts + tool sets.
+
+**Execution flow**:
 ```
-探索文件 = 要修改文件     →  Continue
-探索范围广但实现窄        →  Spawn（避免噪音）
-验证另一个 Worker 的代码  →  Spawn（需要全新视角）
-失败重试                  →  Continue（错误上下文有用）
+User → Coordinator decomposes task, dispatches Workers in parallel
+Workers execute asynchronously; results injected as "user messages" via <task-notification> XML
+Coordinator reads, synthesizes itself (cannot subcontract understanding), decides to Continue or Spawn new Workers
+All tasks complete → Coordinator summarizes and informs user
 ```
 
-**并发规则**：读操作随意并行 / 写操作同组文件同时只跑一个 Worker / 验证可与不同文件区域的实现并行。
+**Continue vs Spawn**: fundamentally "is the Worker's context worth reusing"
+```
+Explored file = file to modify        →  Continue
+Broad exploration but narrow impl     →  Spawn (avoid noise)
+Verifying another Worker's code       →  Spawn (need fresh perspective)
+Retry on failure                      →  Continue (error context is useful)
+```
 
-**MAS 启示**：调度者不执行是约束不是建议；Worker 结果异步事件驱动不是同步调用；综合是 Coordinator 唯一不可外包的职责；上下文是资源，Continue/Spawn 是复用决策。
+**Concurrency rules**: read operations parallelize freely / write operations: only one Worker per file group at a time / verification can parallelize with implementation in different file areas.
 
-### Swarm：tmux 多进程并行
+**MAS takeaways**: scheduler-not-executing is a constraint, not a suggestion; Worker results are async event-driven, not synchronous calls; synthesis is the Coordinator's sole non-delegable responsibility; context is a resource, Continue/Spawn is a reuse decision.
 
-我认为这是Harness Engineering的方向。
+### Swarm: tmux Multi-Process Parallelism
 
-创建专属 tmux session（`claude-swarm`），每个 Agent 对应一个 tmux pane，`tmux split-window` 切分，每个 pane 是独立 Claude 进程。pane 颜色不同便于区分，创建时有互斥锁防并发竞争，shell 初始化后等 200ms 再启动 Agent。Agent 间通过 SendMessageTool 通信。
+I believe this is the direction of Harness Engineering.
 
-### KAIROS：事件驱动唤醒
+Creates a dedicated tmux session (`claude-swarm`), each Agent maps to a tmux pane; `tmux split-window` splits them; each pane is an independent Claude process. Panes have different colors for easy identification; a mutex prevents concurrent creation races; waits 200ms after shell initialization before starting the Agent. Agents communicate via SendMessageTool.
 
-Agent 不被用户主动触发，而是订阅事件后自动唤醒。CC 里两种实现：
+### KAIROS: Event-Driven Wake-up
 
-- **PR 事件**：Coordinator 调用 `subscribe_pr_activity`，GitHub PR 评论 / CI 结果以"用户消息"形式注入对话
-- **时间门控**（autoDream）：满足"距上次执行超过 N 小时 + 积累 N 个 session"自动触发后台记忆整合
+Agents are not triggered by active user input but subscribe to events and wake up automatically. Two implementations in CC:
+
+- **PR events**: Coordinator calls `subscribe_pr_activity`; GitHub PR comments / CI results are injected as "user messages" into the conversation
+- **Time-gated** (autoDream): automatically triggers background memory consolidation when "gap since last execution exceeds N hours + N sessions accumulated"
 
 ---
 
-## Ch 17 — MCP 集成
+## Ch 17 — MCP Integration
 
-**MCP（Model Context Protocol）** 是 Anthropic 主导的开放协议，规范 LLM 与外部工具/数据源之间的通信格式。CC 是纯 MCP Client，不托管 Server。
+**MCP (Model Context Protocol)** is an open protocol led by Anthropic, standardizing communication format between LLMs and external tools/data sources. CC is a pure MCP Client and does not host Servers.
 
-### 传输层
+### Transport Layer
 
-6 种传输类型，按使用场景分：
+6 transport types, by use case:
 ```
-├─ stdio      本地进程，CC spawn 常驻子进程，管道通信，90% 场景
-├─ sse        远程 HTTP，Server-Sent Events 单向推送
-├─ sse-ide    IDE 插件专用 SSE 变体
-├─ http       StreamableHTTP，新标准，支持双向流
-├─ ws         WebSocket，双向实时
-└─ sdk        进程内直接引用，测试/嵌入
-```
-
-stdio 本质：CC 用 `child_process` spawn 子进程（如 `npx some-mcp-server`），往其 stdin 写 JSON 请求，从 stdout 读响应，会话结束才关闭——常驻进程，不是跑完退出的命令。
-
-### 通信格式
-
-底层协议 **JSON-RPC 2.0**（所有传输层通用）。工具命名规则 `mcp__{serverName}__{toolName}`（双下划线），server name 经 `normalizeNameForMCP()` 净化（非 `[a-zA-Z0-9_-]` 字符转 `_`）。工具描述上限 2048 字符，超出截断（OpenAPI 生成的 server 常有 60KB 描述）。
-
-调用示例（CC → github server 的 list_repos）：
-```
-请求 CC → stdin:   { "jsonrpc":"2.0", "id":1, "method":"tools/call",
-                     "params": { "name":"list_repos", "arguments":{"org":"anthropics"} } }
-响应 stdout → CC:  { "jsonrpc":"2.0", "id":1,
-                     "result": { "content":[{"type":"text","text":"[...]"}], "isError":false } }
+├─ stdio      Local process; CC spawns persistent subprocess, pipe communication; 90% of cases
+├─ sse        Remote HTTP; Server-Sent Events one-way push
+├─ sse-ide    IDE plugin-specific SSE variant
+├─ http       StreamableHTTP, new standard, supports bidirectional streaming
+├─ ws         WebSocket, bidirectional real-time
+└─ sdk        In-process direct reference; testing/embedding
 ```
 
-CC 内部用 `mcp__github__list_repos` 路由，但下发给 server 时用原始名 `list_repos`，LLM 对来源无感知。
+stdio essence: CC uses `child_process` to spawn a subprocess (e.g., `npx some-mcp-server`), writes JSON requests to its stdin, reads responses from stdout; closed only when session ends — persistent process, not a run-and-exit command.
 
-### 工具注册与合并
+### Communication Format
 
-启动时 CC 并发连接所有配置 server，各 server 执行 `ListTools` 后封装为 `MCPTool` 注入工具池，与内置 `Bash`/`Write` 同级，**LLM 感知不到来源差异**。
+Underlying protocol: **JSON-RPC 2.0** (universal across all transport layers). Tool naming convention: `mcp__{serverName}__{toolName}` (double underscore); server name sanitized by `normalizeNameForMCP()` (non-`[a-zA-Z0-9_-]` chars → `_`). Tool description limit: 2048 chars, truncated if exceeded (OpenAPI-generated servers often have 60KB descriptions).
 
-配置来源（ConfigScope 6 个）：
+Call example (CC → github server's list_repos):
 ```
-├─ local       项目本地（不提交 git）
-├─ project     项目共享（提交 git，团队共用）
-├─ user        用户全局
-├─ enterprise  企业下发
-├─ claudeai    claude.ai 云端
-└─ managed     程序动态注入
+Request CC → stdin:   { "jsonrpc":"2.0", "id":1, "method":"tools/call",
+                        "params": { "name":"list_repos", "arguments":{"org":"anthropics"} } }
+Response stdout → CC: { "jsonrpc":"2.0", "id":1,
+                        "result": { "content":[{"type":"text","text":"[...]"}], "isError":false } }
 ```
 
-连接状态：`pending → connected / failed / needs-auth / disabled`，各 server 独立，互不影响。
+CC routes internally as `mcp__github__list_repos`, but delivers the original name `list_repos` to the server; the LLM is unaware of the source.
 
-### 权限与认证
+### Tool Registration and Merging
 
-**Channel 权限**（Telegram/iMessage/Discord）：CC 触发权限对话框时同步向 channel server 推送审批请求，人类在手机上回复 `yes xxxxx` / `no xxxxx`，server 解析后发结构化事件 `notifications/claude/channel/permission`，CC 收到后完成审批。批准方是人类，CC 无法自批准。若 channel server 被攻破，攻击者可伪造审批——已知可接受风险（被攻破的 channel 本就能无限注入对话，自批准只是更快，能力上限不变）。
+At startup, CC concurrently connects to all configured servers; after each server executes `ListTools`, they are wrapped as `MCPTool` and injected into the tool pool, at the same level as built-in `Bash`/`Write` — **the LLM cannot perceive the source difference**.
 
-**OAuth / XAA**：OAuth 用于远程 server 认证，CC 触发浏览器授权流，token 存 keychain，过期自动刷新。XAA（Cross-App Access）用于 claude.ai 托管 server，基于 Claude 账号做跨应用授权，不走标准 OAuth 流。
+Configuration sources (ConfigScope, 6 types):
+```
+├─ local       Project-local (not committed to git)
+├─ project     Project-shared (committed to git, team-wide)
+├─ user        User global
+├─ enterprise  Enterprise-pushed
+├─ claudeai    claude.ai cloud
+└─ managed     Dynamically injected by program
+```
+
+Connection states: `pending → connected / failed / needs-auth / disabled`; each server independent, no mutual impact.
+
+### Permissions and Authentication
+
+**Channel permissions** (Telegram/iMessage/Discord): when CC triggers a permission dialog, it simultaneously pushes an approval request to the channel server; the human replies `yes xxxxx` / `no xxxxx` on their phone; the server parses this and emits a structured event `notifications/claude/channel/permission`; CC receives it and completes the approval. The approver is a human; CC cannot self-approve. If the channel server is compromised, an attacker could forge approvals — this is a known acceptable risk (a compromised channel can already inject unlimited conversations; self-approval is just faster, capability ceiling unchanged).
+
+**OAuth / XAA**: OAuth for remote server authentication; CC triggers browser authorization flow, token stored in keychain, auto-refreshed on expiry. XAA (Cross-App Access) for claude.ai-hosted servers; cross-app authorization based on Claude account, doesn't use standard OAuth flow.
 
 ---
 
-## Ch 18 — 总结：Claude Code 架构全景
+## Ch 18 — Summary: Claude Code Architecture Overview
 
-**1. MAS 调度**
-CC 支持四种协调模式：单 Agent / 主从委托 / Coordinator-Worker / Swarm 对等并行。Coordinator 模式通过物理约束分离调度与执行——Coordinator 无执行工具，Worker 无全局上下文，分工靠工具集而非 prompt 约定。Swarm 用 tmux 实现真正的独立进程并行，是目前最重的多 Agent 方案。
+**1. MAS Scheduling**
+CC supports four coordination modes: single Agent / master-slave delegation / Coordinator-Worker / Swarm peer-parallel. Coordinator mode physically separates scheduling from execution — Coordinator has no execution tools, Worker has no global context; division of labor enforced by tool sets, not prompt conventions. Swarm uses tmux for truly independent process parallelism, the heaviest multi-Agent solution currently.
 
 **2. Agent Loop**
-核心是 `query.ts` 的 `while(true)` ReAct 循环，每轮调一次 LLM，有工具调用就执行再循环，无工具则结束。所有扩展能力（Hooks、Thinking、Compact、工具调度）都叠加在这个循环上，不替代它。退出条件有 10 种，覆盖正常结束、用户中断、token 超限等全部场景。
+The core is `query.ts`'s `while(true)` ReAct loop — calls LLM once per turn, executes tools and loops back if there are tool calls, exits otherwise. All extended capabilities (Hooks, Thinking, Compact, tool scheduling) are layered on top of this loop without replacing it. 10 exit conditions cover normal completion, user interruption, token limits, and all other scenarios.
 
-**3. 上下文与 Compact**
-CC 把上下文视为有限资源，设计了四层压缩策略：Microcompaction（每轮必跑，移除图片缩小结果）/ Session Memory（直接存记忆，不调 LLM）/ Traditional（fork subAgent 做全量摘要）/ Reactive（LLM 报错时实时触发）。四种策略按成本从低到高依次尝试，压缩失败才升级。
+**3. Context and Compact**
+CC treats context as a finite resource and designed a four-layer compression strategy: Microcompaction (runs every turn, removes images and shrinks results) / Session Memory (stores directly to memory, no LLM call) / Traditional (forks subAgent for full summarization) / Reactive (triggered in real-time when LLM returns error). The four strategies are tried in ascending order of cost; only escalates when compression fails.
 
-**4. 持久化 Memory**
-记忆系统分两层：CLAUDE.md 是项目级静态知识，每次请求注入 system prompt；auto memory 是跨会话动态积累的用户/项目偏好，存在 `~/.claude/projects/` 目录下，按 MEMORY.md 索引。两者都是纯文件，LLM 通过读写文件工具维护，没有向量数据库。
+**4. Persistent Memory**
+The memory system has two layers: CLAUDE.md is project-level static knowledge, injected into system prompt on every request; auto memory is cross-session dynamically accumulated user/project preferences, stored under `~/.claude/projects/` indexed by MEMORY.md. Both are plain files; the LLM maintains them via read/write tool calls — no vector database.
 
-**6. Task 系统**
-Task 系统是多 Agent 协作的状态共享基础设施，用 JSON 文件 + 文件锁实现跨进程任务状态同步。父 Agent 通过 TaskCreate 创建任务，subAgent 通过 TaskUpdate 更新进度，父 Agent 轮询感知完成情况。文件锁保证并发写入安全，是轻量级的进程间通信方案。
+**6. Task System**
+The Task system is the state-sharing infrastructure for multi-Agent collaboration, using JSON files + file locks for cross-process task state synchronization. Parent Agent creates tasks via TaskCreate; subAgents update progress via TaskUpdate; parent Agent polls to sense completion. File locking ensures safe concurrent writes — a lightweight inter-process communication solution.
 
-**7. Tool 系统**
-工具是 CC 的能力单元，每个工具自包含（定义、schema、权限检查、执行、UI 渲染）。调度层支持两种模式：默认 toolOrchestration（safe 工具并发批处理，unsafe 串行，上限 10）和实验性 StreamingToolExecutor（流式中即启动，无并发上限，支持级联取消）。MCP 工具通过标准协议动态接入，与内置工具统一调度。
+**7. Tool System**
+Tools are CC's capability units; each tool is self-contained (definition, schema, permission check, execution, UI rendering). The scheduling layer supports two modes: default toolOrchestration (safe tools batched concurrently, unsafe serial, limit 10) and experimental StreamingToolExecutor (starts during stream, no concurrency limit, supports cascading cancellation). MCP tools are dynamically connected via standard protocol and scheduled uniformly with built-in tools.
 
-**8. Skill 系统**
-Skill 是可复用的提示词工作流，以 Markdown 文件形式存储，frontmatter 定义元数据。用户通过斜杠命令触发，CC 读取文件内容展开为完整 prompt 注入对话。Skill 可以定义自己的 Hooks，在subAgent 启动时自动注册，实现工作流级别的生命周期控制。
+**8. Skill System**
+Skills are reusable prompt workflows stored as Markdown files with frontmatter defining metadata. Users trigger via slash commands; CC reads the file content and expands it into a full prompt injected into the conversation. Skills can define their own Hooks, automatically registered at subAgent startup, enabling workflow-level lifecycle control.
 
-**9. MCP 系统**
-MCP（Model Context Protocol）是 CC 的工具扩展协议，允许外部服务以标准化方式向 CC 注册工具。CC 作为 MCP 客户端，在启动时连接配置的 MCP 服务器，动态获取工具列表并合并进工具池。MCP 工具与内置工具的权限系统、Hooks、调度机制完全统一。
+**9. MCP System**
+MCP (Model Context Protocol) is CC's tool extension protocol, allowing external services to register tools with CC in a standardized way. CC acts as MCP client, connecting to configured MCP servers at startup, dynamically obtaining tool lists and merging them into the tool pool. MCP tools share the same permission system, Hooks, and scheduling mechanisms as built-in tools.
 
-**10. 权限系统与沙盒**
-权限系统是应用层软拦截，工具调用前检查 settings.json 规则，不符合则弹窗询问用户，决策结果存入五个 destination（session / localSettings / projectSettings / userSettings / cliArg）。沙盒是 OS 层硬拦截，macOS 用 sandbox-exec，Linux 用 bwrap，两者通过规则自动同步联动——权限规则驱动沙盒配置，一套规则两层执行。
+**10. Permission System and Sandbox**
+The permission system is application-layer soft interception — checks settings.json rules before tool calls, prompts user if non-compliant; decisions stored in one of five destinations (session / localSettings / projectSettings / userSettings / cliArg). The sandbox is OS-layer hard interception: macOS uses sandbox-exec, Linux uses bwrap; the two are automatically synchronized via rules — permission rules drive sandbox configuration, one set of rules with two-layer enforcement.
